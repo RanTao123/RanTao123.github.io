@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="沿一次草稿验证和一轮 GRPO 更新，理解在线训练 MTP 怎样影响接受长度、rollout 吞吐与训练成本。">
+<title>RL 训练中，MTP 为什么也要跟着更新？ · taoran 的技术笔记</title>
+<style>
+:root{--ink:#20364b;--text:#314457;--muted:#51687a;--paper:#f8fafb;--line:#d5e0e4;--teal:#15665d;--green-bg:#e3f1ed;--clay:#9e542e;--mono:ui-monospace,SFMono-Regular,Consolas,monospace}
+*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:72px}body{margin:0;background:var(--paper);color:var(--text);font:16px/1.85 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}a{color:var(--teal);text-underline-offset:3px}a:hover{text-decoration:underline}button,input{font:inherit}:focus-visible{outline:3px solid #287998;outline-offset:3px}.skip{position:absolute;left:-9999px}.skip:focus{left:12px;top:8px;background:white;z-index:4}.top{border-bottom:1px solid var(--line);background:#fff}.bar{max-width:1050px;margin:auto;padding:14px 28px;display:flex;align-items:center;justify-content:space-between}.bar a{text-decoration:none}.brand{display:flex;gap:9px;align-items:center;font-weight:650;color:var(--ink)}.brand b{background:var(--ink);color:white;border-radius:6px;padding:0 9px}.bar nav{display:flex;gap:18px;font-size:14px}main{max-width:945px;margin:auto;padding:0 32px}.hero{padding:55px 0 20px}h1,h2,h3,h4{line-height:1.38;color:var(--ink);text-wrap:pretty}h1{font-size:clamp(32px,5vw,52px);max-width:810px;margin:0;letter-spacing:-.04em}h2{font-size:clamp(24px,3.5vw,34px);margin:0 0 16px}h3{margin:27px 0 10px;font-size:21px}h4{font-size:17px;margin:15px 0 5px}.lead{font-size:19px;max-width:790px}.meta,figcaption,.small{font-size:14px;color:var(--muted)}.toc{display:flex;flex-wrap:wrap;gap:8px 22px;border-block:1px solid var(--line);padding:15px 0}.toc a{color:var(--ink);text-decoration:none;font-size:15px}.chapter{padding:38px 0 27px;border-bottom:1px solid var(--line)}p{margin:12px 0;max-width:830px}code,pre{font-family:var(--mono)}p code,li code{font-size:.9em}pre{background:#18343b;color:#f2f8f7;border-radius:10px;padding:17px;overflow-x:auto;line-height:1.65;font-size:14px}figure{margin:22px 0}.stages{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.stage{border-top:3px solid #508980;background:#eaf3f0;padding:13px 15px}.stage strong{display:block;color:#1b524a}.stage p{margin:5px 0;font-size:15px}.lab{padding:22px;border:1px solid #b9cfc8;border-radius:12px;background:#fff}.lab h3{margin-top:0}.choices{display:flex;gap:7px;flex-wrap:wrap;margin:12px 0 17px}.choices button{padding:6px 13px;cursor:pointer;border:1px solid #95ada7;border-radius:5px;color:var(--teal);background:white;font-size:15px}.choices button[aria-pressed="true"]{background:var(--teal);color:white}.bars{display:grid;gap:8px;margin:12px 0}.barrow{display:grid;grid-template-columns:7em 1fr;gap:12px;align-items:center;font-size:14px}.track{display:flex;overflow:hidden;border-radius:4px;color:white;background:#dde5e8;line-height:1.8}.track span{text-align:center;white-space:nowrap}.track .a{background:#246f66}.track .b{background:#93542e}.result{display:block;margin:13px 0 0;font-weight:650;color:var(--teal)}.math-line{padding:12px 14px;background:#edf3f5;border-left:3px solid #7996a0;font-size:15px}.table-wrap{max-width:100%;overflow:auto}table{border-collapse:collapse;width:100%;font-size:15px;background:white}th,td{text-align:left;vertical-align:top;padding:9px 12px;border-bottom:1px solid var(--line)}th{background:#edf3f4}details{padding:10px 14px;margin:14px 0;border:1px solid var(--line);border-radius:6px}summary{cursor:pointer;font-weight:600}footer{padding:30px 0 60px}.sources li{margin:7px 0}
+@media(max-width:640px){main{padding:0 18px}.bar{padding:12px 18px}.hero{padding:34px 0 10px}.chapter{padding:29px 0 18px}.stages{grid-template-columns:1fr}.lab{padding:14px}.barrow{grid-template-columns:5.3em 1fr;gap:3px}th,td{padding:8px;font-size:14px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body id="top"><a class="skip" href="#mechanism">跳至正文</a>
+<header class="top"><div class="bar"><a class="brand" href="/"><b>t</b> taoran · 技术笔记</a><nav aria-label="文章导航"><a href="#contents">目录</a><a href="#sources">资料</a></nav></div></header>
+<main><header class="hero"><h1>RL 训练中，MTP 为什么也要跟着更新？</h1>
+<p class="lead">做 rollout 时，MTP 可以先猜接下来几个 token，由主模型一次验证。RL 每更新一轮，主模型想写的内容都可能变。如果负责猜的模块一直停在旧版本，一次验证还能留下几个 token？</p><p class="meta">taoran · 2026.12.01</p></header>
+<nav class="toc" id="contents" aria-label="目录"><a href="#mechanism">一次验证怎样省时间</a><a href="#acceptance">算一次接受率</a><a href="#training">一轮怎样训练</a><a href="#results">实际快了多少</a></nav>
+<section class="chapter" id="mechanism"><h2>一次验证，能写下几个 token？</h2>
+<p>假设模型已经写出一段解题过程。普通生成每写一个 token，都要把它接回前缀，再做一次主模型前向。投机解码把工作拆给两边：轻量的草稿模块先提出后续 token，主模型读入这段草稿，一次前向就能算出每个位置的条件概率。多 token 预测（MTP）模块可以担任这个草稿角色。</p>
+<figure><div class="stages"><div class="stage"><strong>草稿先写</strong><p>在已有前缀后，依次猜出三个候选 token：甲、乙、丙。</p></div><div class="stage"><strong>主模型并行打分</strong><p>同时算出 P(甲｜前缀)、P(乙｜前缀＋甲)、P(丙｜前缀＋甲乙)。</p></div><div class="stage"><strong>按顺序验收</strong><p>若甲通过、乙被拒，就保留甲，在乙的位置重新采样。丙依赖已作废的乙，也随之作废。</p></div></div><figcaption>同一段草稿只需一次主模型验证前向。能省多少时间，取决于连续通过的长度，以及起草和验证本身的耗时。</figcaption></figure>
+<p>在静态模型服务里，主模型的权重可以一直固定。RL rollout 面对的是另一种情况。例如，奖励持续鼓励模型在数学题结尾给出规范答案，主模型可能逐渐偏向某种结尾。冻结的 MTP 仍按先前学到的模式猜。只要两者对下一步的判断拉开距离，原来好用的草稿就可能频繁被拒。一旦候选被拒，严格投机采样会校正该位置的输出，所以最先损失的通常是速度。<a href="https://www.lmsys.org/blog/2025-11-19-miles/">Miles 团队说明</a></p></section>
+<section class="chapter" id="acceptance"><h2>算一次：主模型没变，草稿更准能省什么？</h2>
+<p>把词表缩成 A、B。在同一个前缀上，当前主模型想以 80% 的概率写 A、20% 写 B。假设冻结的 MTP 只给 A 40%，在线更新后给 A 70%。我们用 100 次独立的单位置起草来算期望次数，观察草稿有多少可以原样采用。</p>
+<figure class="lab" aria-labelledby="lab-title"><h3 id="lab-title">100 次起草，有多少个候选能直接留下？</h3>
+<div class="choices" role="group" aria-label="对照两种草稿分布"><button type="button" data-a="40" aria-pressed="true">冻结的 MTP</button><button type="button" data-a="70" aria-pressed="false">在线更新的 MTP</button></div>
+<div class="bars"><div class="barrow"><span>主模型需要</span><div class="track"><span class="a" style="width:80%">A 80</span><span class="b" style="width:20%">B 20</span></div></div><div class="barrow"><span>草稿提出</span><div class="track"><span class="a" id="draft-a" style="width:40%">A 40</span><span class="b" id="draft-b" style="width:60%">B 60</span></div></div></div>
+<div aria-live="polite"><strong class="result" id="accept-total">预计直接接受 60 个候选。</strong><p id="accept-detail">40 个 A 全部接受。60 个 B 中预计接受 20 个，剩余 40 个位置按校正分布补成 A。</p></div>
+<figcaption>两种模式最终都按主模型的 80∶20 分布输出。图中次数是期望值，单次实验会有波动。</figcaption></figure>
+<details><summary>为什么多出来的 B 要补成 A？</summary><p>设主模型的概率是 p，草稿概率是 q。对于草稿提出的 token x，严格投机采样按 min(1, p(x)/q(x)) 的概率接受它。冻结时 A 的比值是 0.8/0.4，大于 1，所以全部接受；B 的比值是 0.2/0.6，只有三分之一能直接留下。补采按主模型仍然缺少的概率质量分配，这个二选一例子里只有 A 有缺口。一般词表会按各 token 的 max(p−q, 0) 归一化后抽样。<a href="https://proceedings.mlr.press/v202/leviathan23a.html">投机采样原论文</a></p></details>
+<p>从冻结切到在线更新，预期直接接受的候选从 60 个增至 90 个。这里算的是<strong>一个位置的接受概率</strong>。真实的一轮还会受后续前缀、草稿长度、并发量和 GPU 验证成本影响。衡量 rollout 收益时，要回到每秒生成的 token 数。</p></section>
+<section class="chapter" id="training">
+  <h2>用刚生成的回答，训练下一轮的草稿模型</h2>
+  <p>假设本轮 rollout 最终输出了连续三个 token，记作 <code>a b c</code>。训练端重新读入这段回答，取出主模型读到 <code>a</code> 时的隐藏状态。MTP 可以看到这个状态和下一个 token <code>b</code>，现在要猜 <code>c</code>。答案就在刚才那条回答里，即使这次草稿猜错、由主模型补上了 <code>c</code>，它也会成为训练标签。<a href="https://github.com/zhaochenyang20/Awesome-ML-SYS-Tutorial/blob/main/rlhf/slime/spec/readme-en.md#constructing-the-training-objective">原作者的训练目标说明</a></p>
+  <pre aria-label="一处有效 token 位置的 MTP 训练伪代码"><code># 同一条回答上的一个位置，t 对应 a
+given = embedding(tokens[t + 1]).detach()       # 已知 b
+state = mtp(hidden[t].detach(), given)
+logits = linear(state, lm_head.weight.detach())
+loss_t = cross_entropy(logits, tokens[t + 2])   # 预测 c</code></pre>
+  <p><strong>两条损失各有一个目标。</strong> 主模型用奖励计算 GRPO 损失，调整生成回答的策略。MTP 用交叉熵提高刚才那个 <code>c</code> 的预测概率。上面的 <code>detach()</code> 保留隐藏状态、词嵌入和输出层权重的数值，让这条交叉熵梯度只更新 MTP 自身。等 Megatron 把更新后的主模型和 MTP 权重同步给 SGLang，下一轮 rollout 才会用到新的草稿。<a href="https://www.lmsys.org/blog/2025-11-19-miles/#speculative-decoding-with-online-draft-model-training">Miles 的训练与权重同步</a></p>
+  <details><summary>拼在一起的两条回答，标签会跨过样本边界吗？</summary>
+    <p>例如 <code>[a b c] [u v w]</code> 被拼进一行。实现会在每条回答内部移动 token 来构造标签，并屏蔽越过该回答末尾的位置。因此 <code>a、b</code> 可以用来预测 <code>c</code>，而 <code>b、c</code> 不会被配给下一条回答的 <code>u</code>。在一条回答内部，中间位置和目标位置还必须同时属于有效生成 token，相当于取 <code>mask[t+1] × mask[t+2]</code>。<a href="https://github.com/zhaochenyang20/Awesome-ML-SYS-Tutorial/blob/main/rlhf/slime/spec/readme-en.md#loss-mask-processing">打包边界与损失掩码</a></p>
+  </details>
+</section>
+<section class="chapter" id="results">
+  <h2>在线更新 MTP，rollout 快了多少？</h2>
+  <p>作者在 H200 集群上用 MiMo-7B-RL 训练数学题，数据集为 DAPO-Math-17k，最长回复设为 24k token。三组都继续训练主模型，依次比较常规解码、启用冻结的 MTP、以及启用并训练 MTP。<a href="https://github.com/zhaochenyang20/Awesome-ML-SYS-Tutorial/blob/main/rlhf/slime/spec/readme-en.md#implementation-results">实验设置与原始表格</a></p>
+  <div class="table-wrap"><table>
+    <caption>同一实验中的生成速度，单位为 token/s</caption>
+    <thead><tr><th scope="col">采样方式</th><th scope="col">rollout 吞吐</th><th scope="col">长尾阶段生成速度</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">常规逐 token 生成</th><td>1,219</td><td>47</td></tr>
+      <tr><th scope="row">MTP 草稿保持冻结</th><td>1,464</td><td>57</td></tr>
+      <tr><th scope="row">MTP 随 RL 在线更新</th><td>1,667</td><td>65</td></tr>
+    </tbody>
+  </table></div>
+  <p><strong>要衡量“把 MTP 也练起来”值多少，看后两行。</strong> 每秒多生成 203 个 token，平均吞吐提升约 13.9%（1,667 ÷ 1,464 − 1）。作者还观察到，随着策略继续更新，两组差距拉大，训练后期的 rollout 吞吐提升可达约 25%。第一行到第三行同时包含启用投机采样和在线训练草稿的收益。<a href="https://github.com/zhaochenyang20/Awesome-ML-SYS-Tutorial/blob/main/rlhf/slime/spec/readme-en.md#implementation-results">吞吐与接受长度曲线</a></p>
+  <p>复现时可以同时记录<strong>每轮验证平均接受的草稿长度、rollout 用时、模型训练用时</strong>。前者解释为什么能提速，后两项说明省下的采样时间能否覆盖训练 MTP 的开销。尤其值得单看每批临近结束时的长回答，此时只剩少数请求在生成，每次验证能多走几个 token，对等待中的整批训练更有价值。</p>
+</section>
+
+<section class="chapter sources" id="sources"><h2>原文与实现</h2><ul>
+<li>RadixArk 团队讨论了在线训练草稿模块的动机与工程接入。<a href="https://www.lmsys.org/blog/2025-11-19-miles/">Introducing Miles</a></li>
+<li>实验作者给出了训练流程、三组基线及吞吐随训练推进的曲线。<a href="https://github.com/zhaochenyang20/Awesome-ML-SYS-Tutorial/blob/main/rlhf/slime/spec/readme-en.md">Power Up Speculative Decoding in Reinforcement Learning</a></li>
+<li>算法推导可对照草稿的接受概率和拒绝后的补采分布。<a href="https://proceedings.mlr.press/v202/leviathan23a.html">Fast Inference from Transformers via Speculative Decoding</a></li>
+</ul></section><footer><a href="/">返回 taoran 主页</a></footer></main>
+<script>
+const choices = Array.from(document.querySelectorAll('.choices button'));
+for (const button of choices) {
+  button.addEventListener('click', () => {
+    const a = Number(button.dataset.a);
+    const b = 100 - a;
+    for (const other of choices) other.setAttribute('aria-pressed', String(other === button));
+    for (const [id, label, count] of [['draft-a', 'A', a], ['draft-b', 'B', b]]) {
+      const part = document.getElementById(id);
+      part.style.width = count + '%';
+      part.textContent = label + ' ' + count;
+    }
+    document.getElementById('accept-total').textContent = '预计直接接受 ' + (a + 20) + ' 个候选。';
+    document.getElementById('accept-detail').textContent = a + ' 个 A 全部接受。' + b + ' 个 B 中预计接受 20 个，剩余 ' + (b - 20) + ' 个位置按校正分布补成 A。';
+  });
+}
+</script></body></html>
