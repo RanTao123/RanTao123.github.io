@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>自回归视频生成：模型怎样接着上一段画？ · taoran 的技术笔记</title>
+  <meta name="description" content="跟着一辆驶过路牌的红车，理解块间自回归、块内去噪、KV 缓存、Self Forcing 训练与流式视频的延迟。">
+  <link rel="stylesheet" href="style.css">
+  <script src="demo.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#generation">跳至正文</a>
+<header class="top"><nav aria-label="站点导航"><a href="/"><b>t</b>taoran · 技术笔记</a><a href="#contents">文章目录</a></nav></header>
+<main>
+  <header class="hero">
+    <h1>自回归视频生成：<br>模型怎样接着上一段画？</h1>
+    <p class="lead">语言模型写完一个 token，就能接着写下一个。换成视频，模型能不能先把红车驶入镜头的几帧交给观众，再接着画它经过路牌的动作？可以，只是这里每次接着生成的是一小段画面，而这一小段本身还要经过几步去噪。</p>
+    <p class="meta">taoran · <time datetime="2026-12-02">2026.12.02</time>　｜　解读 NVIDIA Efficient AI 的 <a href="https://research.nvidia.com/labs/eai/blogs/autoregressive-video-gen/" lang="en">Autoregressive Video Gen</a></p>
+  </header>
+  <nav class="toc" id="contents" aria-label="文章目录">
+    <a href="#generation">两种生成顺序</a><a href="#inference">一块怎样生成</a><a href="#training">训练时看谁的画面</a><a href="#serving">长视频与播放速度</a>
+  </nav>
+  <section class="chapter" id="generation">
+    <h2>同一段红车视频，什么时候能播开头？</h2>
+    <p>假设镜头固定，一辆红车从左往右经过路牌。我们沿时间把它分成三块：第一块里车还在路牌左侧，第二块里车经过路牌，第三块里车驶到右侧。一块对应连续的几帧。图中各取一张代表画面，方便看清车的位置。</p>
+    <figure class="lab" id="block-demo">
+      <div class="lab-inner">
+        <h3>逐步生成这三个视频块</h3>
+        <p class="fine">点“下一步”看画面逐步定稿，也可以切换生成方式从头对照。</p>
+        <div class="controls mode-choice" role="group" aria-label="选择生成方式" hidden>
+          <button type="button" data-mode="causal" aria-pressed="true">分块自回归</button><button type="button" data-mode="joint" aria-pressed="false">整段扩散</button>
+        </div>
+      </div>
+      <div class="shots">
+        <img class="strip" src="road-sequence.jpg" width="1440" height="480" alt="同一机位的三格示意图，红车从路牌左侧驶来，经过路牌，最后驶向右侧。">
+        <div class="veils" aria-hidden="true"><i></i><i></i><i></i></div>
+      </div>
+      <div class="states">
+        <div class="state" data-status="ready"><b>第一块</b><span>已定稿</span></div>
+        <div class="state" data-status="pending"><b>第二块</b><span>等待去噪</span></div>
+        <div class="state" data-status="pending"><b>第三块</b><span>等待去噪</span></div>
+      </div>
+      <div class="lab-inner">
+        <p class="explanation" role="status" aria-live="polite">已定稿 1 / 3 块。第一块可以交给解码器，其余两块尚未开始。</p>
+        <div class="controls steps" role="group" aria-label="切换去噪轮次" hidden>
+          <button type="button" data-action="back">上一步</button><button type="button" data-action="next">下一步</button><button type="button" data-action="jump">看完整三块</button><span class="step-count" aria-label="当前轮次">3 / 9</span>
+        </div>
+      </div>
+      <figcaption>红车三格图为 AI 生成的示意帧，遮罩深浅表示进度。每块设为 3 步去噪。整段扩散每步处理三块，分块自回归每步只处理一块，点击次数不能换算为加速倍数。</figcaption>
+    </figure>
+    <p><strong>整段扩散</strong>把三块的带噪表示一起送进模型。第三块提供的车辆外观和运动信息还能影响第一块，直至整段去噪结束。这让模型有机会前后照应，也让开头画面的交付要等后面一起定稿。</p>
+    <p><strong>分块自回归</strong>先在第一块内完成去噪。接下来模型根据提示词和第一块生成第二块，再根据前两块生成第三块。过去的块先定稿，未来的块依次续上。同一个块里的多个帧可以彼此参考，这样车轮和车身的运动仍然能在块内一起协调。<a href="https://research.nvidia.com/labs/eai/blogs/autoregressive-video-gen/">NVIDIA 的生成顺序对照</a> · <a href="https://github.com/guandeh17/Self-Forcing/blob/main/wan/modules/causal_model.py#L469-L499">Self Forcing 的分块注意力掩码</a></p>
+    <details><summary>从语言模型的下一个 token，怎么写到视频的下一块？</summary>
+      <p>令 <code>c</code> 表示提示词，<code>B₁、B₂、B₃</code> 表示三个视频块。整段视频的条件概率可以写成：</p>
+      <p><code>p(B₁,B₂,B₃ | c) = p(B₁ | c) × p(B₂ | B₁,c) × p(B₃ | B₁,B₂,c)</code></p>
+      <p>这是概率的链式法则。模型选择按右边的顺序逐项采样，才有了这里的自回归生成。语言模型对词表给出概率并抽取一个 token。扩散视频模型则从一块噪声出发，用去噪网络多次预测，得到满足当前上下文的一块视频表示。</p>
+    </details>
+  </section>
+  <section class="chapter" id="inference">
+    <h2>第一块已经定稿，生成第二块还要算什么？</h2>
+    <p>把镜头停在车即将经过路牌的时刻。模型手里有三样东西：提示词、第一块留下的历史，以及第二块刚初始化的噪声。实际去噪的是 <strong>latent</strong>，也就是压缩后的画面表示。只有把定稿的 latent 交给视频解码器（VAE），播放器才能拿到像素帧。</p>
+    <h3>为什么同一份历史可以读好几次？</h3>
+    <p>在注意力层里，第二块用自己的 query 向历史查询，第一块的 key 帮它定位相关位置，value 提供这些位置的特征。例如，要接着画车头，模型可以利用历史里车辆的位置和轮廓。由于第一块计算时只能看本块和更早内容，第二块怎样变化都不会反过来改写它。于是可以把第一块每一层的 key 和 value 存下来，这就是<strong>历史 KV 缓存</strong>。</p>
+    <p>第二块的第 1 步和第 3 步都可以读取这份历史。变化的是第二块自身的 latent，它在不同噪声水平下算出的特征也不同。等第二块定稿，再把它变成历史，轮到第三块读取。省下的是<strong>反复为已完成的画面计算 K/V</strong>的开销，每步查询这段历史仍然需要计算。<a href="https://research.nvidia.com/labs/eai/blogs/autoregressive-video-gen/">NVIDIA 对三类缓存生命周期的说明</a></p>
+    <details><summary>跟着 Self Forcing 的流式代码看一次循环</summary>
+      <pre><code># 流式推理伪代码，省略批处理与张量形状
+for block in video_blocks:
+    x = initial_noise(block)
+    for t in denoising_steps:
+        clean = predict_clean(x, t, text, history_kv)
+        if has_next_step(t):
+            x = add_noise_at_next_level(clean)
+    if has_next_block(block):
+        update_history_kv(clean, text)
+    frames = vae_decode_block(clean)
+    enqueue_frames(frames)</code></pre>
+      <p>实现里有个容易算漏的开销。最后一次去噪前向读入的仍是带噪的当前块；它预测出了干净 latent，但这次前向里的 K/V 是从那份输入算来的。只要后面还有块，流式演示就把干净结果在时间步 0 再传入网络一次，更新历史缓存。因此“四步去噪”说的是采样器的步数。做耗时统计时，还要算缓存更新和 VAE 解码。<a href="https://github.com/guandeh17/Self-Forcing/blob/main/demo.py#L314-L365">去噪与缓存更新</a> · <a href="https://github.com/guandeh17/Self-Forcing/blob/main/demo.py#L366-L412">像素解码和帧队列</a></p>
+    </details>
+    <h3>把能看完整视频的模型变成流式模型</h3>
+    <p>CausVid 用一个能同时看前后画面的教师，训练只能看到历史和当前块的学生。它先用教师产生的去噪轨迹初始化学生，再用分布匹配蒸馏（DMD）调整学生，让学生生成的视频在整体分布上接近教师。论文把教师的 50 步采样压到学生的 4 步。这里解决了两个独立的问题：因果注意力决定<strong>何时能提交一块</strong>，少步蒸馏决定<strong>提交前要跑几次去噪</strong>。<a href="https://arxiv.org/abs/2412.07772">CausVid 原论文</a></p>
+  </section>
+<section class="chapter" id="training">
+  <h2>上一段已经画偏了，下一段接着什么画？</h2>
+  <p>假设红色小车从路牌左侧向右行驶。原视频里，第一段结束时车头刚好挨着路牌。模型自己生成第一段时，却把车画慢了半个车身。如果它还按原视频的位置画第二段，观众就会看到车向前跳了一截。这种接缝问题，在只看单帧是否清晰时很容易漏掉。</p>
+  <p>比较下面三种做法时，只需关注一件事。<strong>轮到模型学第二段时，它看到的第一段是谁画的？</strong></p>
+  <div class="table-wrap"><table>
+    <thead><tr><th scope="col">训练方式</th><th scope="col">第二段所见的历史</th><th scope="col">用小车例子理解</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">Teacher Forcing</th><td>训练视频里的干净画面。</td><td>每次都从正确的车头位置学下一段。训练时各段的正确历史都已知，可以并行计算。</td></tr>
+      <tr><th scope="row">Diffusion Forcing</th><td>仍取训练视频，给不同时刻独立抽取噪声强度。</td><td>模型见过清楚或模糊的车头。加噪扩展了输入的变化范围，但小车整体晚了半个车身，是模型在运动上的偏差。</td></tr>
+      <tr><th scope="row">Self Forcing</th><td>当前模型自己生成的第一段。</td><td>这一次车头离路牌还有一段距离，第二段就要从这个位置往下画。两段的接缝也进入训练样本。</td></tr>
+    </tbody>
+  </table></div>
+  <p>Self Forcing 把模型生成的各段拼成一条视频，用整条视频计算分布匹配损失。训练可以由此关注跨段的运动是否自然，同时允许小车沿着一条与原视频略有不同、但前后连贯的路径行驶。作者用同样的四步分块生成和 DMD 损失做了对照，Teacher Forcing、Diffusion Forcing、Self Forcing 的 VBench 总分分别为 <strong>82.32、82.76、84.31</strong>。<a href="https://arxiv.org/abs/2407.01392">Diffusion Forcing 论文</a> · <a href="https://arxiv.org/html/2506.08009v1#S4">Self Forcing 表 2</a></p>
+  <details>
+    <summary>顺着一次训练看，哪些去噪步骤要保存梯度？</summary>
+    <p>按论文算法 1，训练时从几个去噪步骤中随机选一步，在那一步取模型对干净画面的预测。假设四步里抽到了第三步：前两次前向把当前块推进到第三步的输入，第三次前向预测这个块的干净 latent。保留第三次前向的计算图，把各块的预测一起拿去算视频损失。</p>
+    <pre aria-label="Self Forcing 训练示意伪代码"><code># 以训练窗口内的块为例，省略文本条件
+exit_step = sample_exit_step()
+video = []
+cache = empty_cache()
+for block in blocks:
+    with no_grad():
+        x = advance_to_exit_input(noise(), cache, exit_step)
+    clean = predict_clean(x, cache, exit_step)
+    video.append(clean)
+    with no_grad():
+        write_context(cache, clean)
+video_loss(concat(video)).backward()</code></pre>
+    <p>后面的块仍能读取前面小车的位置。写缓存时关闭梯度，意味着后面块的损失不会沿着这份缓存一直传回最早的去噪链；各块自己的输出仍能从视频损失获得梯度。这样省下保存中间激活的显存，块与块之间的前向等待依然存在。<a href="https://arxiv.org/html/2506.08009v1#S3.SS2">论文算法 1</a> · <a href="https://github.com/guandeh17/Self-Forcing/blob/main/pipeline/self_forcing_training.py#L126-L203">作者训练代码</a></p>
+  </details>
+  <p>让模型学会接住自己的上一段，也有时间范围。作者在 5 秒视频上训练，项目页把长度延长到 30 秒后，仍能看到画质随时间退化。训练时见过哪些错误历史，和缓存里能记住多远，是做长视频时还要分别处理的两个问题。<a href="https://self-forcing.github.io/">作者的 5 秒与 30 秒演示</a></p>
+</section>
+<section class="chapter" id="serving">
+  <h2>开头能先播，后面能一直跟上吗？</h2>
+  <p>红车刚从路牌左侧进入镜头，第一段已经可以显示。此时还有两个问题：下一段能否在播放器耗尽已有画面前送到？等车绕一圈驶回镜头，模型还能认出它吗？</p>
+
+  <h3>首段等多久，后续每秒出几帧</h3>
+  <p>Self Forcing 作者在单张 H100 上生成 480p 视频，报告约 <strong>0.8 秒</strong>看到第一段画面，此后每秒生成约 <strong>16 帧</strong>。如果播放器也按 16 FPS 播放，它每秒消耗 16 帧，生成器需要平均每秒补上 16 帧才能跟得上。第一段可以很快出现，持续播放仍取决于后续产出和缓冲。<a href="https://self-forcing.github.io/">Self Forcing 流式演示与测量条件</a></p>
+  <p>再看一个整段用时的算例。LongLive 1.0 在单张 H100 上报告 20.7 生成 FPS。按视频原生 16 FPS 计算，一分钟有 960 帧，<code>960 ÷ 20.7 ≈ 46 秒</code>。这是按该模型吞吐折算的生成时间；要知道观众何时看到第一帧，需要另测请求发出到首批画面交付的延迟。<a href="https://nvlabs.github.io/LongLive/LongLive1/">LongLive 1.0 实验</a> · <a href="https://research.nvidia.com/labs/eai/blogs/autoregressive-video-gen/">NVIDIA 的换算口径</a></p>
+
+  <h3>视频越来越长，该记住哪些画面？</h3>
+  <p>红车出了镜头，最近几帧全是空路。只记最近的画面，等车再出现时，颜色和外形就容易漂移。LongLive 1.0 固定保留开头一小段的注意力键和值（<i>frame sink</i>），再用滑动窗口保留最近一段。开头给出车辆外观，近处的画面给出道路和运动方向。中途出现过、又滑出窗口的细节仍可能遗失。训练时它也让模型沿自己的历史长时间续写，每轮只对新生成的短片段计算损失，避免为整分钟视频保存反向传播所需的中间结果。<a href="https://arxiv.org/html/2509.22622v1#S3.SS2">LongLive 的长视频训练与窗口设计</a></p>
+  <p>假设用户在车刚驶过路牌时，把提示改成“现在开始下雨”。缓存的视觉特征是在旧提示词的条件下算出的，仍可能保留着原来的晴天信息。LongLive 用新提示重新读取近期已经生成的画面，刷新这些画面的 KV，再开始生成雨中的下一段。这样既能接住车刚才的位置，也能让新指令及时生效。论文图 3 并排展示了清空、沿用和重新计算缓存后的视频过渡。<a href="https://arxiv.org/html/2509.22622v1#S3.SS1">LongLive 提示切换实验</a></p>
+
+  <details><summary>少步蒸馏又省下哪段时间？</summary>
+    <p>即使历史 KV 已经备好，当前块仍要运行几次去噪网络。LongLive 2.0 固定量化后的主干，只训练 LoRA 适配器，把块内去噪从四步压到两步。代入红车的例子，生成同一段运动时少跑两次去噪前向，但把 latent 解码成画面的 VAE 仍要工作。作者把上一块的 VAE 解码与下一块的去噪重叠，并将低精度计算、缓存和少步蒸馏一起计入端到端测量。<a href="https://nvlabs.github.io/LongLive/LongLive2/">LongLive 2.0 的蒸馏与部署</a></p>
+  </details>
+</section>
+</main>
+<footer><a href="/">返回 taoran 主页</a></footer>
+</body>
+</html>
