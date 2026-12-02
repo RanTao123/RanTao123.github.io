@@ -14,15 +14,22 @@
 <main>
   <header class="hero">
     <h1>自回归视频生成：<br>模型怎样接着上一段画？</h1>
-    <p class="lead">语言模型写完一个 token，就能接着写下一个。换成视频，模型能不能先把红车驶入镜头的几帧交给观众，再接着画它经过路牌的动作？可以，只是这里每次接着生成的是一小段画面，而这一小段本身还要经过几步去噪。</p>
+    <p class="lead">语言模型可以边写边显示，读者看到第一句话时，结尾可能还没写。自回归（AR）把这种生成顺序带到视频里：观众已经看到红车驶入镜头，模型还在画它怎样经过路牌。这里每次定稿的是一小段画面，段内仍然可以用扩散去噪。</p>
     <p class="meta">taoran · <time datetime="2026-12-02">2026.12.02</time>　｜　解读 NVIDIA Efficient AI 的 <a href="https://research.nvidia.com/labs/eai/blogs/autoregressive-video-gen/" lang="en">Autoregressive Video Gen</a></p>
   </header>
   <nav class="toc" id="contents" aria-label="文章目录">
-    <a href="#generation">两种生成顺序</a><a href="#inference">一块怎样生成</a><a href="#training">训练时看谁的画面</a><a href="#serving">长视频与播放速度</a>
+    <a href="#generation">为什么用 AR</a><a href="#inference">一块怎样生成</a><a href="#training">训练时看谁的画面</a><a href="#serving">长视频与播放速度</a>
   </nav>
   <section class="chapter" id="generation">
-    <h2>同一段红车视频，什么时候能播开头？</h2>
-    <p>假设镜头固定，一辆红车从左往右经过路牌。我们沿时间把它分成三块：第一块里车还在路牌左侧，第二块里车经过路牌，第三块里车驶到右侧。一块对应连续的几帧。图中各取一张代表画面，方便看清车的位置。</p>
+    <h2>为什么用 AR 生成视频？</h2>
+    <p>假设要画一辆驶过路牌的红车。用双向注意力对整段视频一起去噪时，开头的车和结尾的车可以相互参照，模型有机会把前后画得更一致。但直到最后几步，开头还可能变化。如果要让观众边看边决定接下来发生什么，就需要一个能提前定稿的开头。</p>
+    <p>AR 让后一块读取已经画好的前一块。第一块的内容只取决于当时已有的信息，后面怎么画都不会再改动它。这带来三个实际好处：</p>
+    <ul>
+      <li><strong>先看到开头。</strong>红车刚驶入镜头，第一块就可以解码并播放。观众只需等这一块生成和解码；能否一直流畅播放，还要看后面的出帧速度。</li>
+      <li><strong>看完再决定下一步。</strong>车开到路牌旁时，观众才说“现在开始下雨”。支持交互的模型可以从下一块接收新提示，接着车刚才的位置画出雨中的道路，已经播出的晴天画面照旧。<a href="https://nvlabs.github.io/LongLive/LongLive1/">LongLive 的交互演示</a></li>
+      <li><strong>可以按需延长。</strong>如果观众还想看，就再生成一块。已完成画面的注意力特征可以缓存复用；配合有限的历史窗口，系统每一步只处理当前块并读取保留的历史，无需反复为整条越来越长的视频去噪。<a href="https://research.nvidia.com/labs/eai/blogs/autoregressive-video-gen/">NVIDIA 对生成顺序与缓存的解释</a></li>
+    </ul>
+    <p>提前定稿也意味着放弃回头修改的机会。假如第一块把车轮画歪了，下一块还会看到这个歪轮子。对于一次性交付的短片，整段一起去噪能利用后面的画面修正前面的细节。对于需要尽早开播、临时改指令或持续续写的视频，逐块定稿的价值更大。整条片子哪种做法更快，还取决于块大小、去噪步数和实现。</p>
     <figure class="lab" id="block-demo">
       <div class="lab-inner">
         <h3>逐步生成这三个视频块</h3>
@@ -48,8 +55,7 @@
       </div>
       <figcaption>红车三格图为 AI 生成的示意帧，遮罩深浅表示进度。每块设为 3 步去噪。整段扩散每步处理三块，分块自回归每步只处理一块，点击次数不能换算为加速倍数。</figcaption>
     </figure>
-    <p><strong>整段扩散</strong>把三块的带噪表示一起送进模型。第三块提供的车辆外观和运动信息还能影响第一块，直至整段去噪结束。这让模型有机会前后照应，也让开头画面的交付要等后面一起定稿。</p>
-    <p><strong>分块自回归</strong>先在第一块内完成去噪。接下来模型根据提示词和第一块生成第二块，再根据前两块生成第三块。过去的块先定稿，未来的块依次续上。同一个块里的多个帧可以彼此参考，这样车轮和车身的运动仍然能在块内一起协调。<a href="https://research.nvidia.com/labs/eai/blogs/autoregressive-video-gen/">NVIDIA 的生成顺序对照</a> · <a href="https://github.com/guandeh17/Self-Forcing/blob/main/wan/modules/causal_model.py#L469-L499">Self Forcing 的分块注意力掩码</a></p>
+    <p>图里一格代表连续几帧，取其中一张表示车的位置。分块自回归约束了<strong>块与块之间</strong>的先后顺序。同一块里的多帧仍可以相互参照，一起协调车身的位移和车轮的转动。<a href="https://github.com/guandeh17/Self-Forcing/blob/main/wan/modules/causal_model.py#L469-L499">Self Forcing 的分块注意力掩码</a></p>
     <details><summary>从语言模型的下一个 token，怎么写到视频的下一块？</summary>
       <p>令 <code>c</code> 表示提示词，<code>B₁、B₂、B₃</code> 表示三个视频块。整段视频的条件概率可以写成：</p>
       <p><code>p(B₁,B₂,B₃ | c) = p(B₁ | c) × p(B₂ | B₁,c) × p(B₃ | B₁,B₂,c)</code></p>
