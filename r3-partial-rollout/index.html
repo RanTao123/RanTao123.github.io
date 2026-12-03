@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>B 已经生成，为什么续写还要管它走过哪个专家？ · taoran</title>
+<meta name="description" content="跟着四个 token 看懂 MoE 强化学习中的 R3。回答跨过一次权重更新，前缀路由在哪里发生分歧？续写时重放旧专家和保留旧 KV 各能解决什么？">
+<link rel="stylesheet" href="style.css"><script defer src="demo.js"></script>
+</head>
+<body id="top"><a class="skip" href="#prefix">跳到正文</a>
+<header class="sitebar"><div class="wrap"><a class="brand" href="/">taoran · 技术笔记</a><a class="back" href="/#articles">← 文章列表</a></div></header>
+<main class="wrap"><article>
+<header class="hero"><p class="eyebrow">工程笔记　/　MoE 强化学习</p>
+<h1>B 已经生成，为什么续写还要管它走过哪个专家？</h1>
+<p class="dek">一条回答写到一半，模型更新了。前半段的字一个都没改，训练端却可能算不回采样时的概率。顺着四个 token，看 R3 应该在哪里回放旧路由。</p>
+<p class="byline">taoran　·　<time datetime="2026-12-03">2026.12.03</time></p></header>
+<nav class="toc" aria-label="文章目录"><a href="#prefix">01　B 如何成为前文</a><a href="#mismatch">02　路由在哪里错开</a><a href="#replay">03　续写时回放</a><a href="#evidence">04　实验看到了什么</a></nav>
+
+<section id="prefix" class="chapter"><span class="secno">01 / PREFIX</span><h2>B 先是输出，随后成为输入</h2>
+<p>假设提示词只有一个 token <code>A</code>。模型依次生成 <code>B</code> 和 <code>C</code>，这时训练端同步了新权重，推理引擎要接着写 <code>D</code>。这种把一条回答分成几次生成的做法叫 <em>partial rollout</em>。这样，其他回答已经完成时，训练可以先开始，耗时很久的回答稍后接着生成。</p>
+<p>在混合专家模型（MoE）中，每个 MoE 层有多个专家网络。路由器（router）为每个输入 token 挑选要调用的专家。下面只盯住 B 在其中一层的选择。</p>
+<figure class="timeline"><figcaption>沿着这次生成，看清谁在预测谁</figcaption><ol class="steps">
+<li><strong>读 A，采到 B</strong><p>模型给出下一个 token 的概率，采样得到 B。此时 B 的文字已经确定。</p></li>
+<li><strong>读 B，采到 C</strong><p>旧模型处理 B。假设这一层选了专家 2。B 经过这层后的表示会影响更深层为 B 存下的键和值，也会影响这一步给 C 的概率。</p></li>
+<li><strong>换权重，续写 D</strong><p>引擎接着处理 C，用前文算出 D 的概率。如果旧缓存被清空，引擎得重新前向 A、B，再处理刚采到的 C。B 的文字直接读入，不用再抽一次。</p></li>
+</ol></figure>
+<p><strong>KV cache 存的是注意力层为历史位置算出的键（K）和值（V）。</strong>后面的 token 会读取这些数值。旧模型处理 B 时走了专家 2，新模型重读 B 时可能走专家 5。两位专家的输出可能不同，差异会传到更深层 B 的 K/V。于是，虽然前文仍是 ABC，续写时给 D 的概率可能已经变了。</p>
+</section>
+
+<section id="mismatch" class="chapter"><span class="secno">02 / ROUTING</span><h2>训练时应该给 B 回放专家 2，还是专家 5？</h2>
+<p>R3（<em>Rollout Routing Replay</em>）让采样引擎记下每个输入位置、每个 MoE 层选中的专家编号。训练端拿到这条回答后，会重新给已经采到的 token 算概率。它按记录调用专家，同时用当前参数计算各专家的输出和组合权重。下文只跟踪 B 在一层选中的一个专家，实际模型可以选多个。<a href="https://arxiv.org/html/2510.11370#S4.SS1">论文 §4.1</a></p>
+<p>假设清空 KV 后，引擎重读 B 果然选了专家 5。现在，<strong>给 C 算 loss 要回放专家 2</strong>，因为 C 是旧模型读过 B 后采到的。<strong>给 D 算 loss 却要回放专家 5</strong>，因为采到 D 的那次续写读的是重新算过的前文。训练如果在同一次前向中给 C 和 D 都算 loss，B 在这一层只能用一份专家选择记录。</p>
+<p>这就是简单拼接两段路由的问题。即使 D 所在续写段的新路由记录都完整，训练端只要为前文 B 回放了专家 2，算 D 的概率时就已经用了另一份上下文。此时拿训练概率和采样时记录的概率做比值，里面也混入了这次专家选择的差异。<a href="https://arxiv.org/html/2510.11370#A2.SS1">论文附录 B.1</a></p>
+</section>
+
+<section id="replay" class="chapter"><span class="secno">03 / REPLAY</span><h2>续写时直接读旧路由，可以吗？</h2>
+<p><strong>可以，关键是让推理引擎在重算前缀时就用它。</strong>恢复请求时，把历史 token 和逐层保存的专家编号一起交给引擎。新模型重读 B，走到示例中的 MoE 层时就调用专家 2，再用新权重算出后续层的 K/V。论文称它为 <em>Replay in Re-prefill</em>。在这个例子里，C 刚被采到，还没作为输入跑过模型，所以没有旧路由可读。恢复时第一次处理 C，照常选专家并记录。这样，采到 C 和采到 D 时，前文 B 在这一层都走过专家 2，训练端只需回放同一份记录。</p>
+<figure class="lab"><figcaption>换一种恢复方式，看看 D 读到哪份前文</figcaption>
+<fieldset class="choices" id="switcher" hidden><legend>选择恢复方式</legend>
+<label><input type="radio" name="mode" value="concat" checked> 只在训练时拼旧路由</label>
+<label><input type="radio" name="mode" value="force"> 续写时回放旧路由</label>
+<label><input type="radio" name="mode" value="keep"> 续写时保留旧 KV</label></fieldset>
+<div id="comparison" aria-live="polite" aria-atomic="true"><div class="routes">
+<div class="route"><small>更新前 · 采 C</small><strong>专家 2</strong><p>旧模型读 B，生成 C。</p></div>
+<div class="route"><small>更新后 · 采 D</small><strong id="resume-title">专家 5</strong><p id="resume-body">新模型重新选择专家，重建 B 的 KV。</p></div>
+<div class="route"><small>训练端 · 给 D 算概率</small><strong id="train-title">专家 2</strong><p id="train-body">拼接的记录为 B 保留了更新前的专家编号。</p></div>
+</div><p class="readout" id="verdict">只在训练时拼接，D 的前文就对不上。采样时 B 走了专家 5，训练时 B 走了专家 2。</p></div>
+</figure>
+<h3>已经保存了编号，为什么还要改引擎？</h3>
+<p>基础 R3 中，推理引擎负责<strong>写出</strong>专家编号，训练引擎负责<strong>读入</strong>它们。上面的做法新增了一个读入点。推理引擎自己的预填充（prefill）也要能按 token、按层接收旧编号，并在分发给专家之前执行这份选择。等前缀已经走完专家 5、KV 已经建好，再把日志里的 5 换成 2，就晚了。即使及时回放，专家 2 的参数也可能已经更新，所以得到的是<strong>沿旧路由、用新权重算出的 KV</strong>。</p>
+<h3>也可以直接留住 KV</h3>
+<p>如果暂停时连同请求一起保留 B 的旧 KV，恢复时就省掉了重算 B 的步骤。续写 D 可以直接读取旧模型当时算出的数值。代价是缓存跨过了权重更新，且要一直占用空间。如果显存紧张到引擎驱逐旧缓存、改用新权重重算，训练端就不能再假定这些 KV 都来自旧路由。</p>
+<details><summary>展开对照 · 如果推理引擎既不能回放、也留不住 KV 呢？</summary>
+<p>仍然可以在训练端拆成两条序列。第一条只对中断前的 token 算 loss，B 用专家 2。第二条带上全部前文，B 用重算时的专家 5，只对续写部分算 loss。两条都沿用完整回答的优势值（advantage）。这样前后两段都有对应的计算历史，代价是前缀在训练中又跑了一遍。</p>
+<p>还有一种省事的做法是整条只用最近一次重算的路由。它能对齐续写 D，但给早先的 C 算 loss 时，B 就走错了。<a href="https://arxiv.org/html/2510.11370#A2">论文附录 B 的表 5</a>逐项比较了这五种处理方式。</p></details>
+</section>
+
+<section id="evidence" class="chapter"><span class="secno">04 / EVIDENCE</span><h2>保留 KV 后，哪些数字变了？</h2>
+<p><a href="https://github.com/verl-project/verl/pull/8701">verl PR #8701</a> 报告了一个对照实验。作者在 Qwen3-30B-A3B-Base 上用 GRPO 做数学训练，比较“重算前缀后拼旧路由”和“保留进行中请求的 KV”。每组各跑 3 个随机种子，每次 100 个训练步。下面只看跨过权重更新的回答。</p>
+<div class="tablewrap"><table><caption>三个种子各自计算相对变化，再取平均</caption><thead><tr><th scope="col">指标</th><th scope="col">它回答的问题</th><th scope="col">保留 KV 后</th></tr></thead>
+<tbody><tr><th scope="row">KL 的 k3 估计</th><td>平均来看，训练端和采样端给已采 token 的概率差多少？</td><td>下降 7.2%</td></tr>
+<tr><th scope="row">极端 token 占比 F(2)</th><td>有多少 token 在一端的概率超过另一端的 2 倍？例如一边给 3%，另一边给 7%。</td><td>下降 61.6%</td></tr></tbody></table></div>
+<p>拿第一个种子看，极端 token 从 99 个减到 46 个。平均差异只缩小了一些，差得特别大的 token 少了很多。没有跨过权重更新的回答，在三个种子上没有一致的变化方向。AIME 2024 的准确率也没有稳定提升。这里测到的是<strong>推训概率更接近</strong>，仅凭这组数据还推不出模型解题更准。</p>
+<p class="note">截至 2026 年 12 月 3 日，这个 PR 仍未合并。实验来自作者报告的旧版异步训练实现。PR 提议在独立 vLLM rollout 实例上保留 KV，并限制并发以降低缓存被抢占重算的风险。上述结果只验证了保留 KV 的对照，没有比较“重算时强制回放旧路由”的效果。<a href="https://github.com/verl-project/verl/pull/8701">实验与实现说明 ↗</a></p>
+</section>
+
+<footer class="foot"><p><strong>遇到类似问题，先挑一个产生 loss 的 token。</strong>问清采样时它读了哪份前缀 KV，再查训练时那段前缀走了哪些专家。两边对应得上，才谈得上这一步的路由回放是对的。</p><p><a href="/score-centering/">延伸阅读 · 采样概率与训练概率不一致，会怎样改变策略更新？</a></p><p><a href="/#articles">← 回到文章列表</a></p></footer>
+</article></main></body></html>
