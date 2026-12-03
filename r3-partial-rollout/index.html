@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>B 已经生成，为什么续写还要管它走过哪个专家？ · taoran</title>
+<title>这个问题debug记录 · taoran</title>
 <meta name="description" content="跟着四个 token 看懂 MoE 强化学习中的 R3。回答跨过一次权重更新，前缀路由在哪里发生分歧？续写时重放旧专家和保留旧 KV 各能解决什么？">
 <link rel="stylesheet" href="style.css"><script defer src="demo.js"></script>
 </head>
@@ -10,7 +10,7 @@
 <header class="sitebar"><div class="wrap"><a class="brand" href="/">taoran · 技术笔记</a><a class="back" href="/#articles">← 文章列表</a></div></header>
 <main class="wrap"><article>
 <header class="hero"><p class="eyebrow">工程笔记　/　MoE 强化学习</p>
-<h1>B 已经生成，为什么续写还要管它走过哪个专家？</h1>
+<h1>这个问题debug记录</h1>
 <p class="dek">一条回答写到一半，模型更新了。前半段的字一个都没改，训练端却可能算不回采样时的概率。顺着四个 token，看 R3 应该在哪里回放旧路由。</p>
 <p class="byline">taoran　·　<time datetime="2026-12-03">2026.12.03</time></p></header>
 <nav class="toc" aria-label="文章目录"><a href="#prefix">01　B 如何成为前文</a><a href="#mismatch">02　路由在哪里错开</a><a href="#replay">03　续写时回放</a><a href="#evidence">04　实验看到了什么</a></nav>
