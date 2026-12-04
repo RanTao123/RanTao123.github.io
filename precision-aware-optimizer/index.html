@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BF16 训练时，Megatron 的精度感知优化器怎样省显存？ · taoran</title>
+<meta name="description" content="读懂 use_precision_aware_optimizer。从一次参数更新追踪 Megatron 的梯度分片、Transformer Engine FusedAdam 的主权重和两个历史状态，用 BF16 余数算清每个参数省下的字节。">
+<link rel="stylesheet" href="style.css"><script defer src="demo.js"></script></head>
+<body id="top"><a class="skip" href="#weights">跳到正文</a>
+<header class="sitebar"><div class="wrap"><a class="brand" href="/">taoran · 技术笔记</a><a class="back" href="/#articles">← 文章列表</a></div></header>
+<main class="wrap"><article><header class="hero"><p class="eyebrow">源码笔记　/　MEGATRON CORE</p>
+<h1>BF16 训练时，Megatron 的精度感知优化器怎样省显存？</h1>
+<p class="dek"><code>use_precision_aware_optimizer</code> 管的是更新参数时要保留的数据。模型前向只需一份 BF16 权重，Adam 却还要记住权重的细微变化，以及过去梯度的方向和大小。这个开关允许分别决定这些数据怎么存。</p>
+<p class="byline">taoran　·　<time datetime="2026-12-04">2026.12.04</time></p></header>
+<nav class="toc" aria-label="目录"><a href="#weights">01　为什么要有主权重</a><a href="#settings">02　开关控制什么</a><a href="#step">03　一次更新怎样执行</a><a href="#memory">04　显存到底省在哪</a></nav>
+
+<section id="weights" class="chapter"><span class="secno">01 / WHY</span><h2>模型已经有权重，为什么 Adam 还留一份？</h2>
+<p>跟踪一个初值为 <strong>1</strong> 的权重。假设优化器每步决定给它加 <strong>0.0015</strong>。在 1 的上方，最近的两个 BF16 数是 1 和 1.0078125。第一步算出约 1.0015，写回 BF16 时会舍入成 1。如果下一步从这个 1 出发，同样大小的更新就会一次次消失。</p>
+<p>混合精度训练常用一份 <strong>FP32 主权重</strong>来累积更新。前两步模型前向读到的 BF16 权重仍是 1，第三步主权重已到约 1.0045，超过中点 1.00390625。此时写回的 BF16 权重第一次变成 1.0078125。模型终于用上了前三步积累的变化。</p>
+<figure class="example"><figcaption><strong>点三次「下一步」，看两种写法从哪里分开</strong></figcaption>
+<div class="controls" id="controls" hidden><button type="button" id="prev">上一步</button><button type="button" id="next">下一步</button><button type="button" id="reset">重置</button></div>
+<p>第 <span id="step-count">0</span> / 8 步</p>
+<p class="example-values">直接写回 BF16&nbsp; <output id="naive">1</output><br>保留的 FP32 主权重&nbsp; <output id="master">1.0000</output><br>从主权重写回的 BF16 副本&nbsp; <output id="copy">1</output></p>
+<p id="explanation">两种写法都从 1 出发。每次增加 0.0015，观察模型权重在哪一步发生变化。</p>
+<small>为隔离舍入的影响，这里固定每步更新量。实际 Adam 会根据梯度和历史状态计算更新量。主权重显示至小数点后四位。</small></figure>
+<p>这个例子解释了为什么要保留 FP32 的信息。接下来的工程问题是，<strong>已经有了 BF16 权重，还必须额外存满 32 位吗？</strong></p>
+</section>
+
+<section id="settings" class="chapter"><span class="secno">02 / WHAT</span><h2>打开开关后，哪些张量可以单独选精度？</h2>
+<p>以 <a href="https://github.com/NVIDIA/Megatron-LM/releases/tag/core_v0.20.1">Megatron Core 0.20.1</a> 的 BF16 模型、普通数据并行和 GPU 分布式 Adam 为例。下面四项在命令行里<strong>默认都是 FP32</strong>。比如前向权重用了 BF16，主权重仍然可以保留 FP32。</p>
+<div class="tablewrap"><table><caption>一个参数在 Adam 更新中涉及的数据</caption><thead><tr><th scope="col">配置字段</th><th scope="col">它保存什么</th><th scope="col">这个版本可选</th></tr></thead><tbody>
+<tr><th scope="row"><code>main_grads_dtype</code></th><td>本轮累积的主梯度 g，交给优化器使用。</td><td>FP32、BF16</td></tr>
+<tr><th scope="row"><code>main_params_dtype</code></th><td>连续多步更新所用的主权重 w。</td><td>FP32、FP16</td></tr>
+<tr><th scope="row"><code>exp_avg_dtype</code></th><td>梯度的指数移动平均 m。正负梯度会抵消，记录更新的大致方向。</td><td>FP32、BF16、FP16、FP8</td></tr>
+<tr><th scope="row"><code>exp_avg_sq_dtype</code></th><td>梯度平方的指数移动平均 v。Adam 用它估计梯度幅度，调节每个参数的步长。</td><td>FP32、BF16、FP16、FP8</td></tr></tbody></table></div>
+<p>这里有两种不同的节省方式。第一种保留 FP32 主权重的全部信息，只换一种存法。第二种把 m 和 v 存成 BF16 等较低精度，每步写回时允许舍入。前者可以无损恢复主权重，后者的历史状态会有数值误差。<a href="https://github.com/NVIDIA/Megatron-LM/blob/core_v0.20.1/megatron/core/optimizer/optimizer_config.py#L185-L208">配置默认值</a> · <a href="https://github.com/NVIDIA/Megatron-LM/blob/core_v0.20.1/megatron/training/arguments.py#L3628-L3646">CLI 可选精度</a></p>
+<details><summary>在强化学习脚本里看到这个参数，它影响 rollout 吗？</summary>
+<p><a href="https://github.com/verl-project/verl-omni/blob/80adfaf2cefff214cfeec6966e2dd385cea99257/examples/gspo_trainer/qwen3_omni/run_qwen3_omni_megatron_avqa_separate_async.sh#L119-L128">verl-omni 的公开示例</a>在 <code>actor_rollout_ref.actor.optim</code> 下打开它。它作用于 actor 的参数更新。单改这一行不会调整 rollout 引擎的推理精度、KV cache 或采样策略。读自己的训练日志时，还要核对最终传给 Megatron 的 dtype 和后端版本。</p></details>
+</section>
+
+<section id="step" class="chapter"><span class="secno">03 / HOW</span><h2>从反向结束，到下一轮前向</h2>
+<p>沿着一次更新，只跟踪一张卡负责的参数分片。这里使用 Transformer Engine（TE）2.21 的 <code>FusedAdam</code>，模型权重是 BF16，主权重选 FP32，不开启 CPU offload 或 CUDA Graph。</p>
+<div class="flow"><div><small>01 / Megatron</small><strong>取本卡梯度分片</strong><p>梯度经 reduce-scatter 归约后，从缓冲区取出本卡负责的区段，挂到参数的 <code>decoupled_grad</code>。</p></div>
+<div><small>02 / FusedAdam</small><strong>恢复权重并更新</strong><p>读入梯度和 m、v，恢复 FP32 主权重，算出本步更新。</p></div>
+<div><small>03 / 写回与同步</small><strong>保存下一步要用的值</strong><p>写回模型权重、主权重余数和 m、v。分布式优化器随后收集各卡更新的权重分片，供模型使用。</p></div></div>
+
+<h3>① 为什么把梯度挂在 <code>decoupled_grad</code>？</h3>
+<p>本卡负责的模型权重可以是 BF16，累积的梯度却可能是 FP32。PyTorch 的 <code>.grad</code> 对参数和梯度的 dtype 有匹配要求。Megatron 在这条路径上把梯度分片直接挂到独立属性，TE 配上 <code>use_decoupled_grad=True</code> 后从同一属性取数。因此梯度可以保留缓冲区原有的精度，也能避免仅为类型转换而复制一份梯度。<a href="https://github.com/NVIDIA/Megatron-LM/blob/core_v0.20.1/megatron/core/optimizer/distrib_optimizer.py#L2924-L2951">Megatron 交出分片</a> · <a href="https://github.com/NVIDIA/TransformerEngine/blob/v2.21/transformer_engine/pytorch/optimizers/fused_adam.py#L628-L645">TE 读取梯度</a></p>
+
+<h3>② 为什么只存 16 位余数，就能恢复 FP32 主权重？</h3>
+<p>FP32 有 32 位。BF16 和 FP32 使用相同位数的符号位和指数位，所以 BF16 已经包含主权重高半部分的信息。<strong>每步结束，内核把舍入后的高半部分写回 BF16 模型权重，另存原 FP32 的低 16 位。</strong>下次更新时，内核用低位判断上次舍入时高位是否进过一，再把两半拼回完整 FP32。这里的“余数”是 16 个比特，与上一步的梯度无关。<a href="https://github.com/NVIDIA/TransformerEngine/blob/v2.21/transformer_engine/common/multi_tensor/adam.cu#L239-L287">CUDA 中的恢复与拆分</a></p>
+<details><summary>展开一个真实位模式，看为什么需要撤销进位</summary>
+<p>数值 <code>1.005859375</code> 的 FP32 位模式是 <code>0x3F80C000</code>。内核把低 16 位 <code>0xC000</code> 原样存下。它的最高位是 1，所以高半字从 <code>0x3F80</code> 进到 <code>0x3F81</code>。这就是模型前向读到的 BF16 值 <code>1.0078125</code>。</p>
+<p>下一步，内核先将 <code>0x3F81</code> 减一，再拼上 <code>0xC000</code>，恰好得到原来的 <code>0x3F80C000</code>。直接拿舍入后的 BF16 位去拼，反而会得到错误的数。</p></details>
+
+<h3>③ Adam 的计算精度会一起降低吗？</h3>
+<p>在上面的余数内核里，更新用 FP32 算术。它先根据本轮梯度更新 m 和 v，再用偏差修正后的一阶矩除以二阶矩平方根加 ε，得到更新方向和幅度。完成权重更新后，内核才拆开主权重，并按配置把 m 和 v 写回内存。如果历史状态存成 BF16，下轮读到的就是上轮舍入后的数，升回 FP32 也找不回丢掉的位。<a href="https://github.com/NVIDIA/TransformerEngine/blob/v2.21/transformer_engine/common/multi_tensor/adam.cu#L247-L287">Adam 与 AdamW 更新内核</a></p>
+<details><summary>对照源码，一次更新经过哪些入口？</summary>
+<ol>
+<li><a href="https://github.com/NVIDIA/Megatron-LM/blob/core_v0.20.1/megatron/core/optimizer/__init__.py#L574-L610">Megatron 创建优化器</a>时传入两个 moment 的 dtype。在本文路径下同时打开 <code>master_weights</code>、<code>use_decoupled_grad</code>，并传入 <code>store_param_remainders</code>。</li>
+<li><a href="https://github.com/NVIDIA/Megatron-LM/blob/core_v0.20.1/megatron/core/optimizer/distrib_optimizer.py#L2924-L2951">分布式优化器</a>找到本卡负责的梯度。<a href="https://github.com/NVIDIA/TransformerEngine/blob/v2.21/transformer_engine/pytorch/optimizers/fused_adam.py#L413-L422">TE 分配状态</a>时，符合余数条件的参数只额外分配一个 <code>int16</code> 元素来表示主权重的低位。</li>
+<li><a href="https://github.com/NVIDIA/TransformerEngine/blob/v2.21/transformer_engine/pytorch/optimizers/fused_adam.py#L848-L866">FusedAdam.step()</a> 分派到 <code>multi_tensor_adam_param_remainder</code>。内核直接写好模型权重，<a href="https://github.com/NVIDIA/Megatron-LM/blob/core_v0.20.1/megatron/core/optimizer/distrib_optimizer.py#L2967-L2974">Megatron 跳过重复拷贝</a>。</li></ol>
+<p>把这条分支写成伪代码，梯度分片、位操作和权重更新可连成下面五行。这里假设 m、v 配成 BF16。</p>
+<pre><code>p.decoupled_grad = reduced_grad_shard
+w = restore_fp32(p.bf16_bits, remainder)
+w, m, v = adam_update_fp32(w, p.decoupled_grad, m_state.float(), v_state.float())
+p.bf16_bits, remainder = split_fp32(w)
+m_state, v_state = to_bf16(m), to_bf16(v)</code></pre></details>
+</section>
+
+<section id="memory" class="chapter"><span class="secno">04 / MEMORY</span><h2>每个参数省下的字节，究竟是哪几项？</h2>
+<p>下面只数<strong>本卡持有的优化器分片</strong>，把主权重额外占用的空间和 m、v 加起来。三种配置都需要的 BF16 模型权重、梯度、激活和临时缓冲均不计入。</p>
+<div class="tablewrap"><table><caption>每个符合条件的本地参数，单位为字节（B）</caption><thead><tr><th scope="col">怎么存</th><th scope="col">额外主权重</th><th scope="col">m</th><th scope="col">v</th><th scope="col">小计</th></tr></thead><tbody>
+<tr><th scope="row">常规 FP32 主权重与双矩</th><td>4</td><td>4</td><td>4</td><td>12 B</td></tr>
+<tr><th scope="row">只启用 BF16 权重余数路径</th><td>2</td><td>4</td><td>4</td><td>10 B</td></tr>
+<tr><th scope="row">再把 m、v 都存成 BF16</th><td>2</td><td>2</td><td>2</td><td>6 B</td></tr>
+</tbody></table></div>
+<p>举个可复算的规模。假设 80 亿个符合条件的参数只按数据并行均匀分到 8 张卡，每卡负责 10 亿个。第一行换到第二行，每卡这三项少 <strong>2 GB</strong>。再换到第三行，另少 <strong>4 GB</strong>（十进制）。这是常驻张量的理论差额。峰值还受激活和更新时的临时张量影响，其他并行方式也会改变每张卡实际持有的参数数目。</p>
+<h3>怎么配置，怎么验证？</h3>
+<p>假设现有 Megatron 任务已用 BF16 模型、Adam 和分布式优化器。想区分两项收益，可以先只加第一行，再在第二组实验中加后两行。主权重与主梯度保持默认 FP32。</p>
+<pre><code>--use-precision-aware-optimizer
+--exp-avg-dtype bf16
+--exp-avg-sq-dtype bf16</code></pre>
+<p>在本文版本的常规 GPU 路径，Megatron 默认请求保存余数。它要在 <strong>BF16 模型参数、FP32 主权重、TE 管理主权重</strong>等条件同时满足时才生效。TE 单独实例化 <code>FusedAdam</code> 的默认值不同。CUDA Graph 的 capturable 模式与余数分支不兼容，Megatron FSDP v2 和其他低精度模型也有自己的处理路径。<a href="https://github.com/NVIDIA/TransformerEngine/blob/v2.21/transformer_engine/pytorch/optimizers/fused_adam.py#L128-L133">TE 默认值</a> · <a href="https://github.com/NVIDIA/TransformerEngine/blob/v2.21/transformer_engine/pytorch/optimizers/fused_adam.py#L214-L225">余数与 CUDA Graph 约束</a> · <a href="https://github.com/NVIDIA/Megatron-LM/blob/core_v0.20.1/megatron/core/optimizer/__init__.py#L1102-L1110">分布式后端检查</a></p>
+<p class="note"><strong>实测时把三件事分开。</strong>第一步更新后，检查本卡参数对应的优化器状态，确认主权重余数是 <code>int16</code>，两个 moment 的 dtype 与配置一致。部分低精度配置会在更新时临时展开成 FP32，<a href="https://github.com/NVIDIA/TransformerEngine/blob/v2.21/transformer_engine/pytorch/optimizers/fused_adam.py#L659-L677">FusedAdam 的状态读取分支</a>可以看到这点。相同 batch 和序列长度下，再比较预热后的常驻显存、峰值显存和 step 耗时。若降低了 m、v 精度，还应对照训练曲线与验证指标。上表没有测量吞吐或收敛。</p>
+</section>
+<footer><p><a href="/end-to-end-4bit/">延伸阅读 · 端到端 4-bit 训练如何处理前向与反向的精度</a></p><p><a href="/#articles">← 回到文章列表</a></p></footer></article></main></body></html>
