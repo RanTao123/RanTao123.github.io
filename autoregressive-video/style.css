@@ -76,4 +76,16 @@ footer { padding-block: 24px 55px; font-size: 15px }
   .lab figcaption { padding-inline: 12px } .state { padding: 6px 3px; font-size: 12px } .state b { font-size: 14px }
   .table-wrap table { min-width: 480px }
 }
+@media(max-width:620px) {
+  #ar-vs-diffusion table { min-width: 0; display: block }
+  #ar-vs-diffusion thead {
+    position: absolute; width: 1px; height: 1px; overflow: hidden;
+    clip-path: inset(50%); white-space: nowrap;
+  }
+  #ar-vs-diffusion tbody, #ar-vs-diffusion tr, #ar-vs-diffusion td, #ar-vs-diffusion tbody th { display: block }
+  #ar-vs-diffusion tbody tr { border: 1px solid var(--line); margin-bottom: 12px }
+  #ar-vs-diffusion tbody th { background: #e8efec }
+  #ar-vs-diffusion td { border: 0; padding-block: 7px }
+  #ar-vs-diffusion td::before { content: attr(data-label); display: block; font-weight: 600; color: var(--accent); font-size: 13px }
+}
 @media(prefers-reduced-motion:reduce) { html { scroll-behavior: auto } .veils i { transition: none } }

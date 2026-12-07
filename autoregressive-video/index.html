@@ -4,12 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>自回归视频生成：模型怎样接着上一段画？ · taoran 的技术笔记</title>
-  <meta name="description" content="跟着一辆驶过路牌的红车，理解块间自回归、块内去噪、KV 缓存、Self Forcing 训练与流式视频的延迟。">
+  <meta name="description" content="以红车驶过路牌为例，对比 Stable Diffusion 生图、整段视频扩散与分块自回归，理解首段延迟、运动连贯性、KV 缓存与训练。">
   <link rel="stylesheet" href="style.css">
   <script src="demo.js" defer></script>
 </head>
 <body>
-<a class="skip" href="#generation">跳至正文</a>
+<a class="skip" href="#ar-vs-diffusion">跳至正文</a>
 <header class="top"><nav aria-label="站点导航"><a href="/"><b>t</b>taoran · 技术笔记</a><a href="#contents">文章目录</a></nav></header>
 <main>
   <header class="hero">
@@ -18,24 +18,37 @@
     <p class="meta">taoran · <time datetime="2026-12-02">2026.12.02</time>　｜　解读 NVIDIA Efficient AI 的 <a href="https://research.nvidia.com/labs/eai/blogs/autoregressive-video-gen/" lang="en">Autoregressive Video Gen</a></p>
   </header>
   <nav class="toc" id="contents" aria-label="文章目录">
-    <a href="#generation">为什么用 AR</a><a href="#inference">一块怎样生成</a><a href="#training">训练时看谁的画面</a><a href="#serving">长视频与播放速度</a>
+    <a href="#ar-vs-diffusion">AR 与 Stable Diffusion</a><a href="#generation">为什么用 AR</a><a href="#inference">一块怎样生成</a><a href="#training">训练时看谁的画面</a><a href="#serving">长视频与播放速度</a>
   </nav>
+  <section class="chapter" id="ar-vs-diffusion">
+    <h2>AR 和 Stable Diffusion 的区别在哪里？</h2>
+    <p><strong>扩散描述画面怎样从噪声逐步变清晰，自回归描述前后画面按什么顺序生成。</strong>在经典 Stable Diffusion 文生图模型里，第 10 个去噪步和第 9 步处理的是同一张图。放到 AR 视频里，第 2 个视频块接的是第 1 块已经发生的动作。两种机制可以同时使用。每一块都从噪声开始，画好以后再作为下一块的条件。<a href="https://github.com/CompVis/stable-diffusion">Stable Diffusion v1</a> · <a href="https://arxiv.org/abs/2506.08009">Self Forcing</a></p>
+    <p>假设镜头里有一辆红车，先从左侧入画，然后经过路牌，最后开出画面。希望得到一张海报、一段完整短片，还是一段观众能中途干预的直播，会改变合适的生成方式。</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th scope="col">想要的结果</th><th scope="col">一次去噪在更新什么？</th><th scope="col">这种做法的优势和代价</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">一张海报<br>Stable Diffusion v1</th><td data-label="去噪对象">用提示词“红车驶过路牌”约束一张图的 latent，反复更新后解码成图。</td><td data-label="适用场景与代价">适合围绕一张图调整构图，也可以用已有草图做图生图。若独立生成三张，后一张没有读到前一张的车辆位置，连播时可能跳动。</td></tr>
+        <tr><th scope="row">一段短片<br>整段视频扩散</th><td data-label="去噪对象">以 Stable Video Diffusion XT 为例，输入一张红车图，采样器每步共同更新一段 25 帧的视频 latent。</td><td data-label="适用场景与代价">同一轮里多个时间位置可以交换信息，模型有机会一起调整车的位移和路牌的遮挡关系。要交付定稿画面，通常得等这一段去噪完成。</td></tr>
+        <tr><th scope="row">边看边续写<br>分块 AR 视频扩散</th><td data-label="去噪对象">先把“红车入画”这一块去噪定稿，再让下一块读取它，生成“经过路牌”。</td><td data-label="适用场景与代价">第一块解码后就能播放。支持交互条件的模型还能在下一块接收转向指令。已经播出的车身和位置固定下来，画偏了也会成为后续的条件。</td></tr>
+      </tbody>
+    </table></div>
+    <p class="fine">第二行采用 Stability AI 的图生视频模型 SVD-XT。给定的照片是条件图，表中等待定稿指模型新生成的帧。第三行以流式分块扩散模型为例。<a href="https://huggingface.co/stabilityai/stable-video-diffusion-img2vid-xt">SVD-XT 模型卡</a> · <a href="https://github.com/Stability-AI/generative-models/blob/main/scripts/sampling/simple_video_sample.py">SVD 采样代码</a> · <a href="https://nvlabs.github.io/LongLive/LongLive1/">LongLive 交互演示</a></p>
+    <p><strong>两种视频方法各自快在哪里？</strong>整段扩散在一次网络前向里处理多个时间位置，能利用帧间并行。分块 AR 缩短了第一段画面可播放前的等待，但必须等前一块定稿才能生成后一块。比较首段延迟，要计到首块解码完成。比较整片耗时，则要固定分辨率和帧数，计入每块的去噪、缓存更新与解码。<a href="https://research.nvidia.com/labs/eai/blogs/autoregressive-video-gen/">NVIDIA 对延迟、吞吐与缓存的分析</a></p>
+  </section>
   <section class="chapter" id="generation">
     <h2>为什么用 AR 生成视频？</h2>
-    <p>假设要画一辆驶过路牌的红车。用双向注意力对整段视频一起去噪时，开头的车和结尾的车可以相互参照，模型有机会把前后画得更一致。但直到最后几步，开头还可能变化。如果要让观众边看边决定接下来发生什么，就需要一个能提前定稿的开头。</p>
-    <p>AR 让后一块读取已经画好的前一块。第一块的内容只取决于当时已有的信息，后面怎么画都不会再改动它。这带来三个实际好处：</p>
+    <p>把同一个镜头做成交互视频。红车驶入画面时，观众还没决定接下来让它向左还是向右。逐块定稿让播放、输入指令和继续生成可以交替进行。</p>
     <ul>
       <li><strong>先看到开头。</strong>红车刚驶入镜头，第一块就可以解码并播放。观众只需等这一块生成和解码；能否一直流畅播放，还要看后面的出帧速度。</li>
       <li><strong>看完再决定下一步。</strong>车开到路牌旁时，观众才说“现在开始下雨”。支持交互的模型可以从下一块接收新提示，接着车刚才的位置画出雨中的道路，已经播出的晴天画面照旧。<a href="https://nvlabs.github.io/LongLive/LongLive1/">LongLive 的交互演示</a></li>
       <li><strong>可以按需延长。</strong>如果观众还想看，就再生成一块。已完成画面的注意力特征可以缓存复用；配合有限的历史窗口，系统每一步只处理当前块并读取保留的历史，无需反复为整条越来越长的视频去噪。<a href="https://research.nvidia.com/labs/eai/blogs/autoregressive-video-gen/">NVIDIA 对生成顺序与缓存的解释</a></li>
     </ul>
-    <p>提前定稿也意味着放弃回头修改的机会。假如第一块把车轮画歪了，下一块还会看到这个歪轮子。对于一次性交付的短片，整段一起去噪能利用后面的画面修正前面的细节。对于需要尽早开播、临时改指令或持续续写的视频，逐块定稿的价值更大。整条片子哪种做法更快，还取决于块大小、去噪步数和实现。</p>
     <figure class="lab" id="block-demo">
       <div class="lab-inner">
         <h3>逐步生成这三个视频块</h3>
         <p class="fine">点“下一步”看画面逐步定稿，也可以切换生成方式从头对照。</p>
         <div class="controls mode-choice" role="group" aria-label="选择生成方式" hidden>
-          <button type="button" data-mode="causal" aria-pressed="true">分块自回归</button><button type="button" data-mode="joint" aria-pressed="false">整段扩散</button>
+          <button type="button" data-mode="causal" aria-pressed="true">分块 AR 扩散</button><button type="button" data-mode="joint" aria-pressed="false">整段视频扩散</button>
         </div>
       </div>
       <div class="shots">
@@ -53,7 +66,7 @@
           <button type="button" data-action="back">上一步</button><button type="button" data-action="next">下一步</button><button type="button" data-action="jump">看完整三块</button><span class="step-count" aria-label="当前轮次">3 / 9</span>
         </div>
       </div>
-      <figcaption>红车三格图为 AI 生成的示意帧，遮罩深浅表示进度。每块设为 3 步去噪。整段扩散每步处理三块，分块自回归每步只处理一块，点击次数不能换算为加速倍数。</figcaption>
+      <figcaption>红车三格图为 AI 生成的示意帧，遮罩深浅表示进度。演示假设每块需 3 步去噪。左侧模式每步只更新当前块，右侧模式每步同时更新三块。轮次表示依赖顺序，每轮的计算量不同。</figcaption>
     </figure>
     <p>图里一格代表连续几帧，取其中一张表示车的位置。分块自回归约束了<strong>块与块之间</strong>的先后顺序。同一块里的多帧仍可以相互参照，一起协调车身的位移和车轮的转动。<a href="https://github.com/guandeh17/Self-Forcing/blob/main/wan/modules/causal_model.py#L469-L499">Self Forcing 的分块注意力掩码</a></p>
     <details><summary>从语言模型的下一个 token，怎么写到视频的下一块？</summary>
