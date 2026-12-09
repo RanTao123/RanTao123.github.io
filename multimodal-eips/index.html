@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>多模态 EIPS 如何控制大 batch 的显存与内存峰值？ · taoran</title>
+  <meta name="description" content="沿着一张图片的前向与反向，看微批分窗怎样缩短梯度队列，视觉编码器重放怎样释放中间激活，以及 O(1) 成立的条件。">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="window-lab.css">
+  <script defer src="window-lab.js"></script>
+</head>
+<body>
+<a class="skip" href="#memory">跳到正文</a>
+<header class="top"><div class="wrap"><a class="brand" href="/">taoran · 技术笔记</a><a href="/#articles">← 文章列表</a></div></header>
+<main class="wrap"><article>
+  <header class="hero">
+    <p class="meta">训练工程　/　多模态并行训练</p>
+    <h1>多模态 EIPS 如何控制<br>大 batch 的显存与内存峰值？</h1>
+    <p class="lead">一张图片已经编码完了，为什么它还占着显存？因为语言模型稍后才会告诉视觉编码器，这张图的特征该怎么改。一次更新包含的微批越多，等这条反馈的数据就可能越多。</p>
+    <p class="byline">taoran　·　<time datetime="2026-12-09">2026.12.09</time></p>
+  </header>
+  <nav class="toc" aria-label="文章目录">
+    <a href="#memory">显存与内存花在哪里</a><a href="#backward">视觉反向怎样重放</a><a href="#windows">分窗怎样保持一次更新</a><a href="#cost">怎样选择窗口</a>
+  </nav>
+
+  <section id="memory">
+    <h2>一个微批很小，为什么加大 batch 还是会 OOM？</h2>
+    <p>看一个图文问答样本。视觉编码器（ViT）先把图片变成一组向量，投影层把它们转换成语言模型能接收的<strong>视觉特征</strong>。语言模型结合视觉特征和问题预测答案。训练时，这条路还要反过来走一次，让答案的损失也能更新视觉编码器。</p>
+    <p>在流水线并行（PP）中，语言模型的不同层放在不同级上。如果只让第一级（PP0）处理图片，其他级就要等它编码。<strong>EIPS（Encoder Independent Parallel Strategy，编码器独立并行策略）</strong>让各级各持一份视觉编码器，分头处理不同微批的图片，再把视觉特征汇到 PP0，送进语言模型。</p>
+    <p>假设一次参数更新要处理 <strong>N 个微批</strong>。原来的调度先编码完全部 N 批，再跑整批的语言模型前反向，最后集中做视觉反向。两个地方会越攒越多。</p>
+    <dl class="pair">
+      <div><dt>各个编码级都在等梯度</dt><dd>第一张图片的 ViT 前向早已结束。为了稍后能反向，编码它的卡还得留着各层的部分中间结果，也就是<strong>激活</strong>。把激活卸载到 CPU 可以腾出显存，但等待反向的副本仍然占着主机内存。为了方便 GPU 传输而锁定的内存页（pinned memory）也会随之增长。</dd></div>
+      <div><dt>流水线首级在等视觉反向开始</dt><dd>PP0 先接收要送入语言模型的特征。每当语言模型完成一个微批的反向，PP0 又收到一份<strong>损失对视觉特征的梯度</strong>。前向特征逐渐被消费，梯度则在队列里越堆越多，等到视觉反向阶段才能发回各编码级。</dd></div>
+    </dl>
+    <p>可以先解决第二处。把 N 个微批切成若干窗口，每窗最多 <strong>W 个微批</strong>。在同一窗内走完「视觉编码 → 语言模型前反向 → 视觉反向」，清空这一窗的队列，再处理下一窗。</p>
+    <figure class="eips-lab" id="window-lab" aria-labelledby="window-lab-title">
+  <figcaption id="window-lab-title">PP0 同时要存多少份视觉特征梯度？</figcaption>
+  <p class="lab-assumption">教学算例。假设每个微批在 PP0 这张卡上留下 8 MiB 梯度。两条横条使用同一把尺，满格为 8 GiB。</p>
+  <div class="lab-controls" hidden>
+    <label>总微批数 N
+      <select id="lab-total"><option>256</option><option selected>512</option><option>1024</option></select>
+    </label>
+    <label>每窗微批数 W
+      <select id="lab-window"><option>64</option><option selected>128</option><option>256</option></select>
+    </label>
+  </div>
+  <div class="lab-readout" aria-live="polite" aria-atomic="true">
+    <div class="lab-row">
+      <div class="lab-label"><span>整步攒齐</span><span id="lab-whole-size">512 份 × 8 MiB = 4 GiB</span></div>
+      <div class="lab-track" aria-hidden="true"><div class="lab-bar lab-whole" style="width:50%"></div></div>
+    </div>
+    <div class="lab-row">
+      <div class="lab-label"><span>每窗传回梯度</span><span id="lab-window-size">128 份 × 8 MiB = 1 GiB</span></div>
+      <div class="lab-track" aria-hidden="true"><div class="lab-bar lab-bounded" style="width:12.5%"></div></div>
+    </div>
+    <p class="lab-outcome" id="lab-outcome">512 个微批分 4 个窗口跑。每窗结束就清空队列，下一窗复用这 1 GiB。</p>
+  </div>
+</figure>
+    <p class="note"><strong>这里的 O(1) 是相对于总微批数 N。</strong>单看 PP0 本卡的视觉特征梯度，占用的字节数等于「排队的本地视觉 token 数 × 每个 token 的特征维度 × 每个元素的字节数」。固定 W、每个微批的视觉 token 或图像 patch 上限以及并行配置后，哪怕一次更新要多跑几窗，视觉边界队列也只需容纳一窗。提高分辨率或把每窗塞得更满，峰值依然可能上升。模型权重、优化器状态和语言模型本身也各自占用显存。</p>
+  </section>
+
+  <section id="backward">
+    <h2>第一次前向不留计算图，视觉编码器怎么学？</h2>
+    <p>跟着刚才那张图走一窗。设编码器和投影层的参数合称 θ，它们把图像算成特征 <code>z</code>。语言模型需要的是 <code>z</code> 的值，视觉反向需要的是计算 <code>z</code> 的过程。这两样东西可以在不同时间准备。</p>
+    <ol class="stages">
+      <li><h3>先交出特征 z</h3><p>各编码级在 <code>no_grad()</code> 下前向，把特征交给 PP0。每个编码级在普通 CPU 内存里保留本窗归自己处理的预处理像素和随机数状态。语言模型运行期间，ViT 各层为反向准备的激活可以零留存。</p></li>
+      <li><h3>语言模型交回 g</h3><p>PP0 把视觉特征作为需要求导的输入。语言模型照常前向算损失、反向求梯度。得到的 <code>g = ∂L/∂z</code> 告诉编码器，改变每个视觉特征分量会怎样影响答案损失。此时已经有了 g，视觉参数的梯度还没算。</p></li>
+      <li><h3>拿同一张图再算一次，用 g 做反向</h3><p>本窗的 g 分发回原编码级。每次取一个微批，恢复随机数状态，用同一份参数重新编码并建立计算图。这次把 g 传给反向，得到 θ 的梯度，随后释放这份图，轮到下一个微批。语言模型只跑前一阶段那一遍。</p></li>
+    </ol>
+    <details><summary>用三个数算一遍，为什么 g 能接上第二次前向？</summary>
+      <p>把编码器缩成乘法 <code>z = θ × x</code>。假设输入 x = 3，参数 θ = 2，第一次前向得到 z = 6。语言模型用这个 6 算损失，并返回 g = 0.4，表示在当前位置 z 增加一小点，损失约增加它的 0.4 倍。</p>
+      <p>重放时，用同样的 2 和 3 再算出 6。新计算图能给出 <code>∂z/∂θ = 3</code>。于是 <code>∂L/∂θ = 0.4 × 3 = 1.2</code>。真实的 z 有许多分量，反向传播会把每一项对 θ 的贡献合起来。<a href="https://docs.pytorch.org/docs/2.9/generated/torch.autograd.backward.html">PyTorch 的外部梯度接口</a></p>
+    </details>
+    <p>这解释了为何要保存<strong>同一份输入和随机数状态</strong>。例如，第一次前向用 dropout 屏蔽了某些位置，重放时也要复现同一次选择，否则 g 对应第一次的特征，计算图却来自另一次运算。实现还要照顾设备和张量并行使用的随机数流。单个微批的高分辨率图像也可能很大，重放时仍可在 ViT 内分层使用激活检查点。<a href="https://docs.pytorch.org/docs/2.9/checkpoint.html">PyTorch 对重算与随机状态的说明</a></p>
+  </section>
+
+  <section id="windows">
+    <h2>分成四个窗口，参数什么时候更新？</h2>
+    <p><strong>四个窗口各算一部分梯度，最后只更新一次参数。</strong>每窗结束都可以清理这一窗的视觉特征、特征梯度和像素缓存。模型参数的梯度要留下来，累加到同一份缓冲区。这样直到最后一窗，每个样本看到的都是同一版权重。</p>
+    <p>还要保留整批 loss 的分母。假设按有效 token 求平均，两个窗口分别有 80 和 20 个有效 token，平均 loss 分别为 1 和 3。整批平均是 <strong>(80 × 1 + 20 × 3) / 100 = 1.4</strong>。直接平均两个窗的结果会得到 2，把短窗里每个 token 的权重放大了。分窗时用整批的 100 作分母，各窗只贡献自己的那部分。</p>
+    <details><summary>实现里要对齐哪些调度细节？</summary>
+      <ul>
+        <li><strong>窗口长度。</strong>例如 PP 有 8 级、每个物理级分为 3 个虚拟模型块（VPP = 3）、调度按 8 个微批分组时，方案要求每窗是 8 的倍数，且至少有 16 个微批，以便完成预热并进入前后向交错执行。520 个微批按目标 W = 256 切，直接切会剩 8 个。把后面的 264 个重新分成 128 和 136，就得到三个都合法的窗口。</li>
+        <li><strong>梯度缩放。</strong>如果底层流水线调度器会再除以本窗微批数，就要按本窗实际长度抵消这次缩放，尾窗也一样。有效 token 的分母仍取整批总数。</li>
+        <li><strong>跨卡通信。</strong>视觉负载均衡的 All-to-All 留在同一个语言模型数据并行（DP）副本的各个 PP 级之间，让不同 DP 副本可以独立推进中间窗口。每窗仍需传递特征和特征梯度。参数梯度的跨 DP 归约推迟到末窗，而依赖窗内缓冲的延迟梯度计算要按窗收尾。</li>
+      </ul>
+    </details>
+  </section>
+
+  <section id="cost">
+    <h2>窗口多大合适？多跑一次 ViT 值不值？</h2>
+    <p>小窗口让 PP0 同时保留的梯度更少，但每窗都要重新填满、再排空语言模型流水线。大窗口减少了填排次数，却让更多图片同时等反向。视觉重放的价值就在这里：即使用较大的窗，昂贵的 ViT 层间激活也只在处理当前微批的反向时短暂出现。</p>
+    <div class="ledger"><h3>算一笔时间账</h3>
+      <p>假设某次更新耗时 100 秒，其中视觉编码器原本占 2 秒。若重放让视觉部分增加 30%，整步会多花约 <strong>0.6 秒</strong>。还要加上各窗的流水线填排时间，再扣掉关闭视觉激活 CPU 卸载所省的传输时间。若同一次更新里视觉部分占 20 秒，同样的重放就要多花约 <strong>6 秒</strong>。</p>
+      <small>这里用假设的整步耗时解释折算方式。原方案对新调度端到端耗时接近持平的判断来自成本测算和流水线仿真，仍需同负载实测。</small>
+    </div>
+    <p>因此，图文混合负载可以从<strong>大窗配合视觉重放</strong>开始评估。视频帧多、编码耗时占比高时，也值得比较<strong>小窗保留激活</strong>的方案。把同一批输入跑两遍，分别记录 PP0 梯度队列峰值、主机锁页内存和普通内存峰值，再比每次参数更新的耗时。这样才能分清是显存压力真的消失了，还是移到了 CPU。</p>
+    <p class="source">资料依据为《多模态 EIPS 显存与内存 O(1) 优化方案》。三阶段调度与内存队列见第 1–3 页，窗口切分、梯度与重放见第 4–5 页，速度测算和方案取舍见第 6–8 页。交互示例与梯度算例为本文简化推演。</p>
+  </section>
+</article></main>
+<footer class="wrap"><a href="/#articles">← 回到文章列表</a></footer>
+</body>
+</html>

@@ -1,0 +1,33 @@
+.eips-lab {
+  margin: 1.6rem 0;
+  padding: clamp(1rem, 3vw, 1.65rem);
+  border: 1px solid #bdd1cd;
+  border-radius: .65rem;
+  background: #f5faf8;
+  color: #233c46;
+}
+.eips-lab figcaption { font-size: 1.1rem; font-weight: 700; color: #183c38; margin: 0 }
+.eips-lab .lab-assumption { color: #45635e; font-size: .91rem; margin: .4rem 0 1.1rem }
+.eips-lab .lab-controls { display: flex; flex-wrap: wrap; gap: .6rem 1.3rem; margin: 1rem 0 }
+.eips-lab [hidden] { display: none }
+.eips-lab label { display: inline-flex; align-items: center; gap: .45rem; font-size: .92rem; font-weight: 600 }
+.eips-lab select {
+  border: 1px solid #819f97;
+  border-radius: .35rem;
+  padding: .35rem .5rem;
+  background: white;
+  color: #183c38;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.eips-lab select:focus-visible { outline: 2px solid #286956; outline-offset: 2px }
+.eips-lab .lab-row { margin: .85rem 0 }
+.eips-lab .lab-label { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .2rem .7rem; font-size: .9rem }
+.eips-lab .lab-label span:first-child { font-weight: 600 }
+.eips-lab .lab-label span:last-child { font-variant-numeric: tabular-nums }
+.eips-lab .lab-track { background: #dde7e4; border-radius: .18rem; height: .75rem; margin-top: .35rem; overflow: hidden }
+.eips-lab .lab-bar { height: 100% }
+.eips-lab .lab-whole { background: #567282 }
+.eips-lab .lab-bounded { background: #28775f }
+.eips-lab .lab-outcome { margin: 1rem 0 0; font-size: .94rem; color: #234c41 }
+@media print { .eips-lab .lab-controls { display: none } }
