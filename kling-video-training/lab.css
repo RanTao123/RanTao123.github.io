@@ -1,0 +1,31 @@
+.sync-lab {
+  padding: clamp(16px, 3vw, 26px);
+  margin: 1.5rem 0;
+  color: #273d4b;
+  background: #f6faf9;
+  border: 1px solid #c4d9d4;
+  border-radius: 10px;
+}
+.sync-lab [hidden] { display: none }
+.sync-lab figcaption { color: #18463f; font-size: 1.15rem; font-weight: 700 }
+.sync-lab p { margin: .55rem 0 1rem }
+.sync-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; font-size: .9rem; font-weight: 600 }
+.sync-controls select { max-width: 100%; font: inherit; color: #1e4644; background: white; border: 1px solid #75998d; border-radius: 5px; padding: .35rem .5rem }
+.sync-controls select:focus-visible { outline: 2px solid #1c6551; outline-offset: 3px }
+.sync-plot { margin: 1rem 0; font: .83rem/1.45 system-ui,sans-serif; font-variant-numeric: tabular-nums }
+.sync-grid { display: grid; grid-template-columns: max-content 1fr; align-items: center; gap: 5px .55rem }
+.sync-track,.sync-phases,.sync-axis { position: relative; min-width: 0; display: flex }
+.sync-track { height: 26px; background: #e7eeed; border-radius: 2px; overflow: hidden }
+.sync-track::after { content: ''; position: absolute; top: 0; bottom: 0; left: var(--sync-boundary); border-left: 2px solid white }
+.sync-phases span:last-child { position: absolute; left: var(--sync-boundary); padding-left: 3px }
+.sync-segment { display: grid; place-items: center; height: 100%; font-size: .77rem; font-weight: 600 }
+.sync-legend { display: flex; flex-wrap: wrap; gap: .3rem 1rem; margin-bottom: .75rem }
+.sync-legend span { display: inline-flex; align-items: center; gap: .35rem }
+.sync-legend i { display: inline-block; width: .85rem; height: .65rem; border-radius: 2px }
+.sync-compute { background: #28675e; color: white }
+.sync-transfer { background: #88521b; color: white }
+.sync-wait { color: #324957; background: repeating-linear-gradient(135deg,#d2e0e3 0 4px,#e9eff1 4px 8px) }
+.sync-axis { justify-content: space-between; border-top: 1px solid #acbfbc; color: #536a70; font-size: .75rem }
+.sync-axis span:nth-child(2) { position: absolute; left: 50%; transform: translateX(-50%) }
+.sync-lab .sync-summary { margin: .9rem 0 0; color: #244b42; font-weight: 550 }
+@media print { .sync-controls { display: none } }
