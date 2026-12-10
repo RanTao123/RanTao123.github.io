@@ -1,0 +1,616 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>hy-checkpoint-engine：面向大规模 RL 后训练的高速权重同步引擎</title>
+<style>
+:root{
+  --ink:#1f2d3d;--body:#2c3a47;--muted:#5b6b78;--line:#d5dfe6;--soft:#eef3f7;
+  --sheet:#ffffff;--bg:#f7f9fb;
+  --blue:#12628a;--blue-b:#4a7fb5;--green:#1f5f45;--green-b:#4f9471;
+  --amber:#8a5210;--amber-b:#c57f23;--purple:#4e3d7a;--purple-b:#7a63b0;
+  color-scheme:light;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0;color:var(--body);background:var(--bg);overflow-wrap:break-word;
+  font:15.5px/1.85 -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  -webkit-font-smoothing:antialiased;
+}
+main{max-width:900px;margin:0 auto;padding:34px 28px 68px}
+h1,h2,h3,h4,p,figure,ul,table{margin:0}
+strong,b{font-weight:650;color:var(--ink)}
+code{
+  font-family:"SFMono-Regular",Menlo,Consolas,monospace;
+  font-size:.88em;padding:.08em .32em;background:#ebf0f4;color:#1d3547;
+  border-radius:3px;white-space:nowrap;
+}
+a{color:var(--blue);text-decoration:none}
+a:hover{text-decoration:underline;text-underline-offset:3px}
+
+/* Hero, Lead, TOC */
+.hero{padding:8px 0 20px;border-bottom:1px solid var(--line)}
+.kicker{
+  display:inline-block;font-size:12.5px;font-weight:650;letter-spacing:.04em;
+  color:var(--blue);background:#e8f1f8;border:1px solid #c9ddef;
+  border-radius:4px;padding:2px 9px;margin-bottom:11px;
+}
+.hero h1{font-size:clamp(22px,2.55vw,27px);line-height:1.34;letter-spacing:-.02em;color:var(--ink)}
+.hero .sub{display:block;font-size:17px;font-weight:500;color:var(--muted);margin-top:8px;line-height:1.5}
+.hero .meta{font-size:13px;color:var(--muted);margin-top:13px;display:flex;flex-wrap:wrap;gap:6px 18px}
+
+.lead-box{
+  margin:20px 0 16px;padding:15px 19px;background:var(--sheet);
+  border:1px solid var(--line);border-left:4px solid var(--blue);border-radius:6px;
+  font-size:15.5px;line-height:1.85;
+}
+.lead-box p+p{margin-top:8px}
+
+.toc{
+  display:flex;flex-wrap:wrap;gap:6px 15px;align-items:center;
+  padding:10px 15px;margin:0 0 8px;background:var(--sheet);
+  border:1px solid var(--line);border-radius:6px;font-size:13.5px;
+}
+.toc .lbl{font-weight:680;color:var(--muted);margin-right:2px}
+.toc a{color:#2c4a60;font-weight:500}
+.toc a:hover{color:var(--blue)}
+
+/* Chapters & Subsections */
+section.sec{margin-top:40px}
+section.sec > h2{
+  font-size:21px;line-height:1.4;color:var(--ink);letter-spacing:-.015em;
+  padding-bottom:7px;border-bottom:2px solid var(--ink);margin-bottom:14px;
+  scroll-margin-top:16px;
+}
+section.sec h3{
+  font-size:17px;line-height:1.45;color:var(--ink);margin:26px 0 9px;
+  padding-left:10px;border-left:3.5px solid var(--blue-b);scroll-margin-top:16px;
+}
+section.sec h4{
+  font-size:15.5px;line-height:1.48;color:var(--ink);margin:20px 0 7px;
+  scroll-margin-top:16px;
+}
+p{margin:9px 0}
+ul.bullets{margin:9px 0 12px;padding-left:20px}
+ul.bullets li{margin:5.5px 0;line-height:1.82}
+
+/* Callouts & Challenge Boxes */
+.hard{
+  border:1px solid #e4dcc6;border-left:3.5px solid var(--amber-b);border-radius:5px;
+  background:#fdfcf6;padding:12px 16px;margin:12px 0 14px;
+  font-size:14.5px;line-height:1.8;color:var(--body);
+}
+.hard .t{
+  display:block;font-size:12.5px;font-weight:700;color:var(--amber);
+  margin-bottom:5px;letter-spacing:.05em;
+}
+.hard p{margin:0 0 6px;font-size:14.5px;line-height:1.8}
+.hard p:last-child{margin-bottom:0}
+
+.callout{
+  margin:13px 0 15px;padding:12px 16px;background:#f2f6fa;
+  border:1px solid #d5e2ee;border-left:3.5px solid var(--blue-b);border-radius:5px;
+  font-size:14.5px;line-height:1.8;color:var(--body);
+}
+
+/* Cards & Goals */
+.cols3{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:13px 0 15px}
+.cols3 .card{
+  background:var(--sheet);border:1px solid var(--line);border-left:3px solid var(--blue-b);
+  border-radius:5px;padding:11px 13px;font-size:14px;line-height:1.72;
+}
+.cols3 .card > b:first-child{display:block;font-size:15px;color:var(--ink);margin-bottom:4px}
+.cols3 .card.chal{border-left-color:var(--amber-b);background:#fdfcf8}
+.cols3 .card.good{border-left-color:var(--green-b);background:#fbfdfc}
+.cols3 .card .k{
+  display:block;margin-top:8px;padding-top:7px;border-top:1px dashed #e1e8ee;
+  font-size:13.5px;line-height:1.68;color:#3f4d59;
+}
+.cols3 .card .k i{font-style:normal;font-weight:650;color:var(--ink);margin-right:5px}
+
+.goals{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:14px 0 15px}
+.goal{
+  background:var(--sheet);border:1px solid var(--line);border-top:3px solid var(--ink);
+  border-radius:5px;padding:12px 13px 11px;display:flex;flex-direction:column;
+}
+.goal b{display:block;font-size:16px;color:var(--ink);line-height:1.3}
+.goal .from{display:block;font-size:12px;color:var(--muted);margin:4px 0 6px}
+.goal span.d{display:block;font-size:13.5px;line-height:1.68;color:#3c4a56;margin-bottom:9px}
+.goal .pg{
+  display:block;margin-top:auto;padding-top:7px;border-top:1px dashed #dde4ea;
+  font-size:12.5px;font-weight:600;color:var(--blue);
+}
+.goal.g1{border-top-color:var(--green-b)}
+.goal.g2{border-top-color:var(--blue-b)}
+.goal.g3{border-top-color:var(--amber-b)}
+.goal.g4{border-top-color:var(--purple-b)}
+
+/* Tables */
+.tablebox{max-width:100%;overflow-x:auto;margin:13px 0 15px}
+table{width:100%;border-collapse:collapse;background:var(--sheet);font-size:14px;line-height:1.65}
+th,td{border:1px solid var(--line);padding:7.5px 11px;text-align:left;vertical-align:top}
+th{background:#eef3f7;font-weight:650;color:var(--ink)}
+td.num{white-space:nowrap;font-variant-numeric:tabular-nums}
+
+/* Figures (1x/2x/3x lossless WebP) */
+figure{
+  margin:16px 0 18px;padding:13px 16px 11px;border:1px solid var(--line);
+  border-radius:8px;background:var(--sheet);break-inside:avoid;
+}
+figure.wide{
+  width:fit-content;min-width:min(680px,100%);max-width:min(96vw,1270px);
+  position:relative;left:50%;transform:translateX(-50%);
+}
+.ft{font-size:14.5px;font-weight:680;color:var(--ink);line-height:1.5;margin-bottom:9px}
+figure.wide .scroll{
+  overflow-x:auto;overscroll-behavior-x:contain;padding-bottom:3px;
+  display:flex;justify-content:center;
+}
+figure img.fig{display:block;height:auto;margin:0 auto;max-width:100%}
+figure.wide .scroll img.fig{flex:none;max-width:none}
+picture.fig{display:contents}
+img.fig{break-inside:avoid;-webkit-user-drag:none;user-select:none}
+figure svg{display:block;height:auto;margin:0 auto;max-width:100%}
+figure.wide .scroll svg{flex:none;max-width:none}
+svg text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif}
+th.nowrap,td.nowrap{white-space:nowrap}
+th.ctr,td.ctr{text-align:center;white-space:nowrap}
+.spd{font-weight:700;color:var(--green)}
+.na{font-weight:650;color:#8f3434}
+table.cmp.compact{font-size:13.2px;line-height:1.56}
+table.cmp.compact th,table.cmp.compact td{padding:7.5px 10px}
+table.cmp tr.hetero td{background:#f3f9f5}
+table.cmp tr.hetero td:first-child{border-left:3.5px solid var(--green-b)}
+figcaption{
+  font-size:13px;color:var(--muted);line-height:1.62;
+  margin-top:8px;padding-top:7px;border-top:1px solid #e7edf1;
+}
+
+footer{
+  margin-top:42px;padding-top:13px;border-top:1px solid var(--line);
+  font-size:13px;color:var(--muted);line-height:1.7;
+}
+
+/* Multi-dim comparison table (uses native V1 palette tokens) */
+.cmp-wrap{
+  width:min(94vw,1060px);max-width:min(94vw,1060px);overflow-x:auto;
+  position:relative;left:50%;transform:translateX(-50%);margin:13px 0 6px;
+}
+table.cmp{width:100%;min-width:880px;border-collapse:collapse;background:var(--sheet);font-size:13.5px;line-height:1.58}
+table.cmp th,table.cmp td{border:1px solid var(--line);padding:8.5px 11px;text-align:left;vertical-align:top}
+table.cmp th{background:var(--soft);font-weight:650;color:var(--ink);font-size:13px;vertical-align:middle}
+table.cmp td .sub{display:block;font-size:12px;color:var(--muted);margin-top:2px}
+table.cmp tr.ours td{background:#f0f6fb}
+table.cmp tr.ours td:first-child{border-left:3.5px solid var(--blue)}
+.tbl-note{font-size:12.8px;color:var(--muted);line-height:1.68;margin:7px 0 12px}
+
+@media(max-width:760px){
+  main{padding:18px 14px 44px}
+  .goals{grid-template-columns:1fr}
+  .cmp-wrap{width:100%;max-width:100%;left:0;transform:none}
+  .cols3{grid-template-columns:1fr}
+  figure{padding:10px 11px}
+}
+@media print{
+  body{background:#fff;font-size:10.5pt}
+  main{max-width:none;padding:0}
+  .toc{display:none}
+  section.sec{break-inside:auto}
+  h2,h3,h4,.ft{break-after:avoid}
+  figure.wide,.cmp-wrap{max-width:100%;left:0;transform:none;width:100%}
+  figure.wide .scroll{overflow:visible;display:block}
+  figure.wide .scroll img.fig,figure.wide .scroll svg{width:100%;max-width:100%;height:auto}
+}
+</style>
+</head>
+<body>
+<main>
+<nav aria-label="站点导航"><a href="/#articles">← 返回文章列表</a></nav>
+<header class="hero">
+  <span class="kicker">AI Infra · RL 后训练基础设施</span>
+  <h1>hy-checkpoint-engine：面向大规模 RL 后训练的高速权重同步引擎<span class="sub">以静态计划编译与动态 P2P 单边 RDMA 直读，取代全局集合广播</span></h1>
+  <div class="meta">
+    <span>作者：sethranliu（Siran Liu）</span>
+    <span>配套组件：hy-checkpoint-engine · hy-xfer</span>
+  </div>
+</header>
+
+<div class="lead-box">
+  <p>在训推分离的强化学习（RL）后训练中，训练侧每更新一步，都必须把新权重同步至推理集群（<code>refit</code>）；这是整条异步训练流水线中唯一需要暂停推理服务的环节。现有广播方案不仅因训推错配导致每卡收整份、受最慢成员拖累、推理上行闲置，更强绑定单一厂商集合通信库——在 <b>GPU 训练 + NPU 推理</b> 异构 RL 下（NCCL ✕ HCCL 互不互通）<b>根本无法运行</b>。</p>
+  <p><b>hy-checkpoint-engine</b> 构建在节点级通用传输底座 <b>hy-xfer</b>（原生适配 RoCEv2 / InfiniBand / AWS EFAv3 与跨厂商任意 P2P）之上，将 <code>refit</code> 重构为<b>静态计划编译 + 动态 P2P 单边 RDMA 直读</b>：初始化一次编定并校验读计划，运行时仅决策本步来源，每张推理卡按需直写参数原地址，配方仅改一行 <code>backend</code> 接入。已在 <b>H200 / B300（EFAv3）/ PRO5000H / 昇腾 950PR</b> 实测提速 <b>5.3–14.1×</b>（16 台 H200 由 12.7–13.8 s 降至 <b>2.40–2.44 s</b>），并原生打通 <b>GPU 训练 + NPU 推理</b> 异构权重同步。</p>
+</div>
+
+<nav class="toc" aria-label="目录">
+  <span class="lbl">目录</span>
+  <a href="#s1">一、背景与挑战</a>
+  <a href="#s2">二、对比与设计</a>
+  <a href="#s3">三、核心技术设计</a>
+  <a href="#s4">四、通用传输层 hy-xfer</a>
+  <a href="#s5">五、实测与多形态验证</a>
+  <a href="#s6">六、总结与边界</a>
+</nav>
+
+<!-- ==================== 一、背景与核心挑战 ==================== -->
+<section class="sec" id="s1">
+<h2>一、背景与核心挑战</h2>
+
+<h3 id="s1-1">1.1　RL 后训练流程与权重同步（refit）</h3>
+<p>在训推分离的异步强化学习（RL）后训练中，推理池（<code>rollout</code>）基于当前策略权重持续采样并计算 reward，训练池（<code>training</code>）汇集完整样本批次执行 advantage 计算、反向传播与优化器更新，两侧资源隔离、并行推进。每完成一个 <code>training step</code>，系统必须将更新后的模型参数同步至全部推理副本，这一阶段称为 <b><code>refit</code>（权重同步）</b>。由于同步期间推理实例的参数显存会被原地覆写，推理调度必须暂停，在途请求按暂停模式处理：<b><code>keep</code></b> 模式冻结调度器并保留在途请求与 KV cache，恢复后直接沿用新权重续写，避免重复 prefill；<b><code>abort</code></b> 模式立即中止在途请求并在同步后清空前缀缓存，恢复后需将已生成 token 拼回 prompt 重新 prefill。无论采用哪种模式，<code>refit</code> 窗口内整个推理集群均停止生成，同步耗时直接计入端到端训练关键路径（图 1）。</p>
+<figure class="wide"><div class="ft">图 1　一次 RL 后训练循环：rollout、training 与 refit</div><div class="scroll"><picture class="fig"><source media="(max-resolution: 1.05dppx)" srcset="figures/diagram-01-1x.webp"><source media="(min-resolution: 1.9dppx) and (max-resolution: 2.05dppx)" srcset="figures/diagram-01-2x.webp"><img class="fig" alt="一次 RL 循环：rollout、training 与 refit" width="1232" height="404" decoding="async" src="figures/diagram-01-default.webp"></picture></div></figure>
+
+<h3 id="s1-2">1.2　训推三处错配与现有三种广播方案</h3>
+<p><code>refit</code> 本质上是跨集群权重拷贝，但无法靠一对一原样拷贝完成：同一份模型在训练侧与推理侧之间存在<b>切法、数值格式与副本份数</b>三处结构性错配，每个 <code>training step</code> 均需完成跨切分重分布、跨格式转换与一对多同步。</p>
+<div class="cols3">
+  <div class="card chal"><b>① 切法不同</b>训练侧沿 token 与层切分，推理侧 prefill 沿层、decode 沿 <code>expert</code> 切分，两端切片无一一对应。</div>
+  <div class="card chal"><b>② 数值格式不同</b>训练侧产出 bf16 整张量，推理侧需 int8 或 fp8 并按 kernel 重排，广播下须在接收端重复执行。</div>
+  <div class="card chal"><b>③ 份数不同</b>训练侧全部卡合起来构成一份模型，推理侧每个副本各持有一份，全局广播无法按副本数裁剪流量。</div>
+</div>
+<p>这三处错配彼此独立，并随模型结构、并行配方与量化格式变化。逐切片维护训推映射关系的工程复杂度较高，因此现有方案普遍退而采用全局广播：将整份权重下发至每张推理卡，再由各卡按需筛选与转换，导致<b>每张推理卡接收的字节量远高于自身实际所需</b>（图 2）。</p>
+<figure class="wide"><div class="ft">图 2　同一份模型，训练侧和推理侧各自的切分方式</div><div class="scroll"><picture class="fig"><source media="(max-resolution: 1.05dppx)" srcset="figures/diagram-02-1x.webp"><source media="(min-resolution: 1.9dppx) and (max-resolution: 2.05dppx)" srcset="figures/diagram-02-2x.webp"><img class="fig" alt="同一份模型，训练侧和推理侧各自怎么切" width="1232" height="412" decoding="async" src="figures/diagram-02-default.webp"></picture></div></figure>
+
+<p>在训推分离部署下，主流权重同步包括 <code>verl_nccl</code>、线上主路径 <code>vllm_nccl</code>，以及社区开源的 <b>Moonshot <code>checkpoint-engine</code></b>（基于 Mooncake Transfer Engine：训练侧多源锁页主机内存，推理侧按网卡选主收参数服务进程 <code>PS</code> 并行 RDMA 单边读，再经组内 NCCL 广播与双槽位 CUDA IPC 流水交付；<code>verl</code> 另有一条单源链式 RDMA 实现）。三者差异在于数据路径与流水排布，<b>共同代价仍是每张推理卡均须接收整份模型</b>。线上 <code>vllm_nccl</code> 开启 <code>skip_gather</code> 后已由 64 个训练侧 <b>owner</b> 各自导出并轮流广播，但推理侧接收模式未变：在本文对照的 16 台 H200（8 训 64 卡 + 8 推 64 卡，PD 分离）A12B MoE 作业上，每张推理卡仍须收下全部 <b>415.7 GiB</b>，单次 <code>refit</code> 耗时 <b>12.7–13.8 秒</b>（图 3）。</p>
+<figure class="wide"><div class="ft">图 3　三种主流基线对比：线上主路径 vllm_nccl、verl_nccl 与 Moonshot checkpoint-engine（Mooncake TE）</div><div class="scroll"><picture class="fig"><source media="(max-resolution: 1.05dppx)" srcset="figures/diagram-03-1x.webp"><source media="(min-resolution: 1.9dppx) and (max-resolution: 2.05dppx)" srcset="figures/diagram-03-2x.webp"><img class="fig" alt="三种主流基线：线上 vllm_nccl、verl_nccl 与 Moonshot checkpoint-engine" width="1232" height="804" decoding="async" src="figures/diagram-03-default.webp"></picture></div></figure>
+
+<h3 id="s1-3">1.3　广播的六个结构缺陷与接收端瓶颈</h3>
+<p>全局广播机制存在六个结构性缺陷（下表）。实测表明，同构下的瓶颈在于<b>接收端加载（第 ⑤ 条）与集合锁步（第 ② 条）的叠加阻塞</b>（跨机链路有效占比仅约 <b>19%</b>）；而在 <b>GPU 训练 + NPU 推理</b> 异构场景下，<b>通信库割裂（第 ⑥ 条）更使广播直接不可用</b>。</p>
+<div class="tablebox"><table>
+<thead><tr><th style="width:26%">结构缺陷</th><th>产生根因</th></tr></thead>
+<tbody>
+<tr><td><b>① 全员参与接收</b></td><td>每轮广播中，其余 63 个训练侧 owner 同样须参与接收并直接丢弃</td></tr>
+<tr><td><b>② 最慢成员定节奏</b></td><td>集合通信要求全员到齐，任一较慢副本都会拖住整组推进</td></tr>
+<tr><td><b>③ 收整份再按需挑选</b></td><td>每张推理卡均须收下整份模型，与推理侧并行切分无关</td></tr>
+<tr><td><b>④ 成员无法动态进出</b></td><td>任一成员异常即导致整组通信域不可用，增删副本须重建整组</td></tr>
+<tr><td><b>⑤ 接收端须二次搬运</b></td><td>广播只能落入中转缓冲，各卡须经 <code>load_weights</code> 拆包、量化并拷入原址后才可复用缓冲</td></tr>
+<tr><td><b>⑥ 绑定单厂商通信库</b></td><td>集合通信强依赖同构通信域，NCCL 与 HCCL 无法组建同一通信组，<b>GPU/NPU 异构 RL 无法运行</b></td></tr>
+</tbody></table></div>
+<p><b>瓶颈的根源在于数据面中转重排与全局锁步同步机制本身，而非单链路带宽不足或浅层流水重叠。</b>即使引入双缓冲将广播与加载重叠，只要数据仍须经由中转缓冲并在接收端执行 <code>load_weights</code> 逐张量筛选与在线量化，整体节奏仍受限于全组最慢成员——根本出路在于<b>重构端到端数据面与流水排布</b>，以源端目标格式直出、零中转直写与去中心化异步调度取代全局集合广播。实测每桶广播仅占 <b>3.6 ms</b>，decode 侧持有对应 expert 的卡在 <code>load_weights</code> 中却需 <b>19 ms</b>（全量 478 桶累计最慢 rank 耗时 <b>6.4 s</b>），<b>网络有效传输占比仅约 19%</b>，且推理集群上行带宽全程闲置（图 4）。</p>
+<figure class="wide"><div class="ft">图 4　广播接收端的两步搬运与集合同步阻塞（含 decode 侧 load_weights 耗时拆解）</div><div class="scroll"><picture class="fig"><source media="(max-resolution: 1.05dppx)" srcset="figures/diagram-04-1x.webp"><source media="(min-resolution: 1.9dppx) and (max-resolution: 2.05dppx)" srcset="figures/diagram-04-2x.webp"><img class="fig" alt="接收端的两步：收进缓冲、搬到参数，整组按最慢的成员推进" width="1232" height="558" decoding="async" src="figures/diagram-04-default.webp"></picture></div></figure>
+</section>
+
+<!-- ==================== 二、方案对比与核心设计 ==================== -->
+<section class="sec" id="s2">
+<h2>二、方案对比与核心设计</h2>
+
+<h3 id="s2-1">2.1　多维方案对比：兼得极致性能与通用性</h3>
+<p>重构权重同步数据面常面临「通用性」与「极致性能」的两难：<b>广播及流水线方案</b>模型无关、接入成本低，但受限于整份接收、在线量化阻塞与全局锁步；<b>按模型定制直传（Model-Specific）</b>虽可免去中转拷贝，却与具体层命名、融合规则、并行切分及量化排布强耦合。下表从四个核心维度对照主流路线：</p>
+<div class="cmp-wrap"><table class="cmp">
+<thead><tr>
+  <th style="width:15%;white-space:nowrap">方案</th>
+  <th style="width:19%">单节点跨网量 /<br>单卡写入量</th>
+  <th style="width:25%;white-space:nowrap">传输路径与核心瓶颈</th>
+  <th style="width:21%;white-space:nowrap">模型 / 并行 / 量化通用性</th>
+  <th style="width:21%;white-space:nowrap">扩展性、容灾与跨硬件异构</th>
+</tr></thead>
+<tbody>
+<tr>
+  <td><b><code>vllm_nccl</code></b><span class="sub">线上基线</span></td>
+  <td>跨网：整份 bf16 权重<br>单卡：整份 bf16 权重</td>
+  <td>全局集合广播；受限于接收端 <code>load_weights</code> 在线量化与最慢卡阻塞（链路有效仅 ~19%）；推理上行闲置</td>
+  <td><b>高：</b>推理侧全量接收后自行筛选</td>
+  <td>全局通信组，支持 <code>keep</code>；单卡异常须重建整组；NCCL ✕ HCCL 无法异构</td>
+</tr>
+<tr>
+  <td><b>Moonshot CE</b><span class="sub">社区流水线 / P2P</span></td>
+  <td>跨网：整份源格式权重<br>单卡：整份源格式权重</td>
+  <td>多源 RDMA 读入后仍走组内广播与双槽 IPC 流水，仍受最慢卡加载制约；训推分离每步整模型 D2H 锁页</td>
+  <td><b>高：</b>共卡与读盘零侵入；部分 FP8 需推理框架补丁</td>
+  <td>大桶双槽显存开销大，难适配 <code>keep</code>；单卡异常整组退出；组内仍依赖厂商广播</td>
+</tr>
+<tr>
+  <td><b>Model-Specific</b><span class="sub">按模型定制直传</span></td>
+  <td>跨网：整份目标格式权重<br>单卡：仅本卡目标切片</td>
+  <td>零中转直写；若仅训→推直读，推理上行仍闲置，须另建扩散拓扑</td>
+  <td><b>极低：</b>强绑定具体模型层名、融合规则、并行切分与量化排布</td>
+  <td>拓扑、容错与跨硬件适配须逐场景定制，全连接易触连接上限</td>
+</tr>
+<tr class="ours">
+  <td><b><code>hy-checkpoint-engine</code></b><span class="sub">本文方案</span></td>
+  <td><b>跨网：整份目标格式权重</b><br><b>单卡：仅本卡目标切片</b></td>
+  <td><b>源端目标格式打包 + 单边 RDMA 直写 + 原子水位流水 + 动态 P2P 扩散</b></td>
+  <td><b>高（通用编译）：占位张量自动录制 + 统一 <code>Layout</code> + kernel 指纹，换模型/切分零改动</b></td>
+  <td><b>有界稀疏图；原生 <code>keep</code> 零额外显存；四层容灾；去通信组支持 GPU↔NPU 异构</b></td>
+</tr>
+</tbody></table></div>
+<div class="tbl-note">注：以本文 A12B MoE（PD 分离）验收作业为例，整份 bf16 / 源格式权重为 415.7&nbsp;GiB（446.4&nbsp;GB），整份目标格式权重为 294.9&nbsp;GB（较 bf16 减少 34%），本卡目标切片在 decode 侧（<code>DP8×EP8</code>）单卡约 49&nbsp;GiB；NCCL 环形广播下每推理节点跨机约进 1 份，节点内经机内互联转发。</div>
+
+<h3 id="s2-2">2.2　四个协同设计目标与二分图建模</h3>
+<p>结合上表对照并将广播的五个结构缺陷逐一反转，即构成 <code>hy-checkpoint-engine</code> 需要同时达成的<b>四个设计目标</b>——在保持模型与切分通用性的前提下，全面突破传输量、带宽利用与容灾瓶颈：</p>
+<div class="goals">
+  <div class="goal g1"><b>通用零拷贝</b><span class="from">针对 ③ 收整份 · ⑤ 二次搬运</span><span class="d">自动录制与统一 <code>Layout</code> 离线编译，源端打包直写原址不落缓冲；换模型/切分零硬编码，原生兼容 <code>keep</code>。</span><a class="pg" href="#s3-1">见 3.1 – 3.3 节 →</a></div>
+  <div class="goal g2"><b>动态 P2P</b><span class="from">针对 ① 全员参与 · ② 最慢拖慢</span><span class="d">取消全局通信组，编译有界稀疏图并按负载动态选源，激活推理上行、快慢解耦，原生支持 GPU/NPU 异构。</span><a class="pg" href="#s3-4">见 3.4 – 3.5 节 →</a></div>
+  <div class="goal g3"><b>多级 fail-over</b><span class="from">针对 ④ 成员不可进出</span><span class="d">覆盖网卡至副本的四层容灾：来源失效即换源，已落地 <code>block</code> 不重读；故障副本剔出本步，无需重建整组。</span><a class="pg" href="#s3-6">见 3.6 节 →</a></div>
+  <div class="goal g4"><b>逼近下限</b><span class="from">针对网络利用率偏低</span><span class="d">每推理节点跨网仅收一份目标格式（−34%），重复部分走机内互联；原子水位重叠导出与传输，全路径均衡。</span><a class="pg" href="#s3-7">见 3.3 – 3.4、3.7 节 →</a></div>
+</div>
+<p>工程难点在于四项要求必须<b>同时</b>成立：通用零拷贝要求两端布局与目标格式在搬运前自动对齐，动态 P2P 要求在常量级连接预算内随实时负载选源，多级 fail-over 要求拓扑在故障发生时即时切换，逼近下限要求全集群网卡持续满载。四者耦合于同一个建模对象——<b>由训练侧与推理侧数十至数百个端点构成的二分图</b>，既要保证每个目标字节严格对应唯一来源，又要兼顾通用编译、连接数预算、链路均衡与故障隔离。</p>
+
+<h3 id="s2-3">2.3　三层解耦架构：HyTuner、hy-checkpoint-engine 与 hy-xfer</h3>
+<p>系统在 HyTuner 与底层 RDMA 网络之间引入两层，且两层各自独立成立：<b><code>hy-xfer</code></b> 作为集群通用的节点级 RDMA 传输基础设施，权重同步只是其上层用户之一；<b><code>hy-checkpoint-engine</code></b> 专注于 RL 权重同步的布局对齐、稀疏编译、动态调度与故障隔离，不直接操作网卡。</p>
+<div class="cols3">
+  <div class="card"><b>HyTuner</b>RL 训练框架层。负责调度 <code>refit</code> 时机及各进程角色，通过 vLLM <code>WeightTransferEngineFactory</code> 标准插件接口调用同步引擎。<span class="k"><i>接入成本</i>训练配方仅改一行 <code>backend</code>，训练侧与推理侧核心代码均无需改动；未启用作业不引入额外开销。</span></div>
+  <div class="card"><b>hy-checkpoint-engine</b>RL 权重同步引擎层。负责决定每个字节由谁提供（训练侧 <code>holder</code>）、落至何处（推理侧 <code>receiver</code>）及本步从谁读取。<span class="k"><i>零拷贝直读</i>按目标切片精准读取，源端直接按目标 kernel 打包，RDMA 直写参数原地址，消除中转缓冲。</span><span class="k"><i>动态 P2P</i>取消全局通信组，已落地推理节点即时转为同伴来源，运行时按租约选源，快慢解耦。</span><span class="k"><i>多级 fail-over</i>来源失效仅换源，已落地 <code>block</code> 不重读；故障副本剔出本步，无需重建整组。</span></div>
+  <div class="card"><b>hy-xfer</b>节点级通用传输守护进程层。每节点运行单一 <code>hyxferd</code>，集中托管整机 RDMA 网卡、内存注册与对端连接。<span class="k"><i>多网卡与节点级仲裁</i>原生适配 RoCEv2 / IB / EFAv3 与多 VF 隔离，统一仲裁全机拥塞与优先级。</span><span class="k"><i>声明式 Layout</i>两端各声明一次内存排布，由守护进程展开搬运表，免除应用层重排与中转拷贝。</span><span class="k"><i>跨硬件任意 P2P</i>单边直搬、对端 CPU 零参与、零驱动侵入，支持 GPU↔NPU 任意节点互通。</span></div>
+</div>
+<ul class="bullets">
+  <li><b>静态确定与动态决策解耦：</b>两端在初始化阶段各描述一次自身布局，由 <code>compiler</code> 编译出各 worker 的读计划，并在搬运任何字节前校验每个目标字节恰好对应一个来源；运行时仅保留「本步从谁读」单一决策，由独立子进程运行的 <code>coordinator</code> 以租约授予。</li>
+  <li><b>无汇总、无广播、接收端无拆包：</b>每步同步中 <code>holder</code> 边导出边推高水位，<code>receiver</code> 随水位将目标格式字节直接读入参数原地址。三层架构的进程分布与边界如图 5 所示。</li>
+</ul>
+<figure class="wide"><div class="ft">图 5　三层总览：HyTuner、hy-checkpoint-engine 与 hy-xfer 的进程分布与边界</div><div class="scroll"><picture class="fig"><source type="image/webp" media="(min-resolution: 2.25dppx)" srcset="figures/diagram-05-1x.webp"><source type="image/webp" media="(min-resolution: 1.25dppx)" srcset="figures/diagram-05-2x.webp"><img class="fig" alt="三层总览：HyTuner、hy-checkpoint-engine、hy-xfer 落在哪些进程里" width="1232" height="754" decoding="async" draggable="false" src="figures/diagram-05-default.webp"></picture></div></figure>
+</section>
+
+<!-- ==================== 三、核心技术设计 ==================== -->
+<section class="sec" id="s3">
+<h2>三、核心技术设计（<code>hy-checkpoint-engine</code>）</h2>
+
+<h3 id="s3-1">3.1　零拷贝直读：以单边 RDMA 读取代全局广播</h3>
+<p>第一个核心目标是<b>零拷贝</b>：参数字节从训练卡导出后，直至落入推理卡的参数原地址，全路径不再经过任何中转缓冲、重排或二次拷贝。</p>
+<div class="hard"><span class="t">核心难点</span>
+  <p><b>发送方无法直接感知各接收方的切片需求。</b>广播模式通过向全员下发整份模型、由接收端自行过滤来回避这一问题，第 1.3 节所述五个缺陷均源于此。要实现按需传输，前提是在搬运之前精确算清每一段目标字节的来源归属。</p>
+</div>
+<p>在 RL 后训练中，<b>训推两侧的并行切法在初始化阶段即已固定</b>，「谁需要哪一段字节」属于静态信息，编译一次即可复用整轮作业。据此可彻底取消广播，改由每张推理卡直接发起单边 RDMA <b>读</b>操作，从持有目标切片的训练卡精准拉取所需字节：</p>
+<ul class="bullets">
+  <li><b>单边直读策略（无中转、无二次重排）：</b><code>holder</code> 将自身持有的参数按目标格式写入导出缓冲后，中间不存在转发进程与接收端中转缓冲，推理卡直接经单边 RDMA 读写入参数原地址，落地即合目标 kernel 排布（见 <a href="#s3-2">3.2 节</a>）。</li>
+  <li><b>节点去重策略（单节点跨网仅收一份）：</b>单边 RDMA 读本身并不自动消除同节点多卡重复拉取；同一推理节点 8 张卡共享的稠密权重由 <code>compiler</code> 统一去重，仅指派其中一张卡经网卡拉取，其余七张在收尾阶段经机内互联扇出补齐（编排规则见 <a href="#s3-4">3.4 节</a>）。图 6 对比了广播与本方案下单个推理节点的网络接收量差异。</li>
+</ul>
+<figure class="wide"><div class="ft">图 6　广播与单边 RDMA 直读下，单个推理节点 8 张卡各自经网络接收的字节量</div><div class="scroll"><picture class="fig"><source media="(max-resolution: 1.05dppx)" srcset="figures/diagram-06-1x.webp"><source media="(min-resolution: 1.9dppx) and (max-resolution: 2.05dppx)" srcset="figures/diagram-06-2x.webp"><img class="fig" alt="两种做法下一个推理节点各收到什么" width="1232" height="430" decoding="async" src="figures/diagram-06-default.webp"></picture></div></figure>
+
+<h3 id="s3-2">3.2　统一 Layout 与一次登记：六类异构切法收敛为单一描述与编号</h3>
+<p>一次单边 RDMA 读要做到落地即可供推理计算使用，必须同时满足四个条件：<b>读哪一段、两端内存如何排布、目标数值格式为何、当前时刻是否可读</b>。本节解决其中的布局与格式问题，将训推两侧六类异构场景统一收敛，在不增加额外拷贝的前提下由网卡一次搬运完成。</p>
+<div class="hard"><span class="t">核心难点</span>
+  <p><b>一、切分形态多样且随配置变化：</b>涵盖不切分、TP 行切/列切、PP/EP 分片、MoE <code>expert</code> 目标 kernel 重排以及 Engram 按行分写者六类情形，模型与并行配方变更时排布随之变化。</p>
+  <p><b>二、两端互不可见对方内存布局：</b>单边 RDMA 读需要两端的精确内存区间，但训练与推理进程各自独立分配显存与主机内存。</p>
+  <p><b>三、传统路径必然多拷一次：</b>要么由 <code>holder</code> 为每个 <code>receiver</code> 单独重拼，要么由 <code>receiver</code> 先收进中转缓冲再重排。唯一不增拷贝的路径，是由底层传输层依据两端声明的布局直接完成搬运。</p>
+</div>
+<ul class="bullets">
+  <li><b>布局描述策略——五字段 <code>Layout</code> 覆盖六类切法：</b>以 <code>shape</code>、<code>strides</code>、<code>elem_bytes</code>、<code>offset</code>、<code>within</code> 表达任意张量切片——六类切法中仅 TP 列切存在跨步，其余均为连续区间，五个字段足以完整描述元素选取与步长；物理地址解耦于描述之外，使同一条 <code>Layout</code> 同时适用于 <code>holder</code> 与同伴来源（图 7）。</li>
+  <li><b>格式对齐策略——<code>holder</code> 侧单次打包并核验 kernel 指纹：</b>数值与重排格式差异不进入 <code>Layout</code>，MoE <code>expert</code> 由 <code>holder</code> 直接调用目标推理算子（支持 W8A16 <code>fuse_moe</code>/<code>group_gemm</code>、FP8 <code>fp8_block128</code> 等）完成一次打包，将原本在各推理副本重复执行的量化重排移出关键路径；推理侧随描述上报目标 kernel 对固定输入打包的摘要（<b>kernel 指纹</b>），<code>holder</code> 复算不一致即拒绝打包，杜绝静默错位。</li>
+  <li><b>目标录制策略——占位张量自动捕获真实落点：</b>初始化阶段以占位张量执行一遍 vLLM 原生权重加载逻辑，自动记录每次拷贝的目标区间，避免因加载过程中的拆分、融合与改名导致按参数名静态推断出错。</li>
+</ul>
+<figure class="wide"><div class="ft">图 7　Layout：张量切片的五字段定义与六类异构切法的通用表达</div><div class="scroll"><picture class="fig"><source media="(max-resolution: 1.05dppx)" srcset="figures/diagram-07-1x.webp"><source media="(min-resolution: 1.9dppx) and (max-resolution: 2.05dppx)" srcset="figures/diagram-07-2x.webp"><img class="fig" alt="Layout：定义与通用性" width="1232" height="598" decoding="async" src="figures/diagram-07-default.webp"></picture></div></figure>
+
+<p><b>映射登记策略——初始化一次登记，运行时每步仅传编号：</b>建立对端连接、注册内存并向 <code>hyxferd</code> 登记两端 <code>Layout</code> 映射换取 <code>mapping_id</code> 的耗时远高于单次 <code>refit</code>，因此上述注册全部前置到初始化阶段一次完成；运行时每次读取仅需提交一条 <code>submit(mapping_id)</code>，两端物理地址与切片区间由本机 <code>hyxferd</code> 依据登记记录自动展开执行，<code>holder</code> 侧 CPU 全程不参与（图 8）。</p>
+<figure class="wide"><div class="ft">图 8　Layout 的使用：初始化阶段一次登记，运行时每步按 mapping_id 读取</div><div class="scroll"><picture class="fig"><source media="(max-resolution: 1.05dppx)" srcset="figures/diagram-08-1x.webp"><source media="(min-resolution: 1.9dppx) and (max-resolution: 2.05dppx)" srcset="figures/diagram-08-2x.webp"><img class="fig" alt="Layout 的使用：初始化阶段一次登记，每一步按编号读取" width="1232" height="652" decoding="async" src="figures/diagram-08-default.webp"></picture></div></figure>
+
+<h3 id="s3-3">3.3　带 <code>step</code> 的原子水位：实现导出与传输流水重叠</h3>
+<p>在目标切片、布局与格式全部对齐后，单次读取的第四个条件是<b>同步时机</b>——判定某个 <code>block</code> 当前是否已经写入就绪。若等待训练侧将整份权重全部导出完毕后再开始读取，导出与网络传输将退化为串行执行，总耗时回到两段之和。</p>
+<div class="hard"><span class="t">核心难点</span>
+  <p><b>一、持有参数不等于可直接作为读取源：</b>同一流水段内的多张训练卡虽均持有完整稠密权重，但成为可读来源必须同时满足三个条件——字节位于已注册内存卷、存在指示本步写入进度的原子水位、已在清单中正式申报；训练卡自身的参数显存均不满足这三项条件。</p>
+  <p><b>二、导出与接收之间无全局栅栏：</b>两端并行启动、互不阻塞，<code>holder</code> 持续向导出缓冲写入的同时 <code>receiver</code> 已开始轮询，某 <code>block</code> 是否属于当前训练步且已完整落盘，必须由 <code>receiver</code> 独立、安全地判定。</p>
+</div>
+<ul class="bullets">
+  <li><b>水位编码策略——64 位原子整数打包 <code>step</code> 与计数：</b>仅记录已写 <code>block</code> 数无法区分上一步残留值与本步写入进度。系统将 <code>step</code> 版本号与已写 <code>block</code> 数打包进同一 64 位整数，单次原子读取即可保证两者自洽：读到旧 <code>step</code> 视作 0，读到比当前更新的 <code>step</code> 直接报错拦截，杜绝跨版本混读。</li>
+  <li><b>写入与放行策略——先写后抬、按 <code>needs</code> 逐 <code>block</code> 放行：</b><code>holder</code> 严格先写完字节再抬高水位（缓冲在显存时须确认设备端拷贝确实完成而非仅主机端发射），导出缓冲因此无需每步清零；<code>receiver</code> 一次读回整张水位表，读计划中已为每个目标 <code>block</code>（≤ 64 MiB）预算出所需等待的源水位序号 <code>needs</code>，水位推过该序号即刻放行读取。</li>
+  <li><b>来源区分策略——<code>holder</code> 跟水位，已落地同伴免轮询：</b>仅边写边供的 <code>holder</code> 需按水位逐 <code>block</code> 放行；已完整落地整个 <code>unit</code> 的推理同伴必然持有全量数据，读计划中其水位卷号记为 0，读取时直接跳过水位等待。</li>
+</ul>
+<p>凭借按 <code>block</code> 推进的原子水位，<code>holder</code> 导出与 <code>receiver</code> 网络拉取得以充分流水重叠——整份权重尚未导完时，大部分切片已在跨网传输中（完整机制见图 9）。</p>
+<figure class="wide"><div class="ft">图 9　原子水位机制：导出/接收流水时序、水位表、needs 与来源区分</div><div class="scroll"><picture class="fig"><source media="(max-resolution: 1.05dppx)" srcset="figures/diagram-09-1x.webp"><source media="(min-resolution: 1.9dppx) and (max-resolution: 2.05dppx)" srcset="figures/diagram-09-2x.webp"><img class="fig" alt="水位：时序、水位表、needs 与来源" width="1232" height="674" decoding="async" src="figures/diagram-09-default.webp"></picture></div></figure>
+
+<h3 id="s3-4">3.4　静态稀疏编排：在连接数上限内释放上行带宽</h3>
+
+<h4 id="s3-4-1">3.4.1　从单条边到二分图：连接数预算成为新的核心约束</h4>
+<p>前文 3.1–3.3 节解决了单个 <code>receiver</code> 从单个来源读取一个 <code>block</code> 的单边问题；而真实 <code>refit</code> 是由数十至数百个 <code>holder</code> 与 <code>receiver</code> 构成的<b>二分图</b>——单个 <code>receiver</code> 所需切片常分散在多个 <code>holder</code> 上，同一段切片又被多个推理副本共同需求。这张图必须同时满足四条约束：<b>每个目标字节严格对应唯一源、每个推理节点跨网仅收一份、全集群网卡持续有流量、任一成员失效仍可完成本步</b>。</p>
+<div class="hard"><span class="t">核心难点</span>
+  <p><b>一、仅从训练侧读取会导致推理上行全程闲置：</b>训练节点出口成为唯一瓶颈，同步耗时随推理节点规模线性增长。释放推理侧上行带宽，必须允许已落地推理节点即时转为同伴来源。</p>
+  <p><b>二、放开全员互连会迅速击穿连接数上限：</b><code>hyxferd</code> 按<b>节点对</b>建连，每增加一个对端节点均须在每张网卡上维护十几条 RDMA 通道并付出约 180 ms 握手开销，单机对端总数受 <code>MAX_PEERS = 55</code>（出入方向共享）严格约束。推演至 128 训 + 384 推集群时，「仅读训练侧」训练单机需连 384 对端、「全体自由互连」推理单机需连 511 对端，均远超上限。</p>
+  <p><b>三、连接范围必须静态确定，读取选择必须留至运行时：</b>建连、内存注册与映射登记耗时远超单次 <code>refit</code>，无法在同步窗口内临时扩连；但哪个节点此刻拥塞、哪个同伴恰好掉线，只有在运行时才可观测。</p>
+</div>
+<p>上述三条约束直接决定了整体编排策略：<b>在初始化阶段静态编译出一张满足连接数预算的稀疏候选图（经候选环与分条，将 128 训 + 384 推下的训练 / 推理单机最大对端压至 48 / 29），运行时仅在该图范围内按实时负载动态选边</b>（图 10 对比了三种拓扑的连接结构、上行利用率与大规模对端数）。</p>
+<figure class="wide"><div class="ft">图 10　可以从谁读：三种拓扑的连接结构、上行占用与大规模对端数对比</div><div class="scroll"><picture class="fig"><source media="(max-resolution: 1.3dppx)" srcset="figures/diagram-10-1x.webp"><source media="(min-resolution: 1.7dppx) and (max-resolution: 2.4dppx)" srcset="figures/diagram-10-2x.webp"><img class="fig" alt="可以从谁读：三种做法的连接拓扑、上行占用与对端数" width="1232" height="544" decoding="async" src="figures/diagram-10-default.webp"></picture></div></figure>
+
+<h4 id="s3-4-2">3.4.2　<code>compiler</code>：五步纯数据变换编出各 worker 读计划</h4>
+<p>连接建立之外的全部静态决策均由初始化阶段的 <code>compiler</code> 一次完成：它是一个纯数据变换模块，不碰权重字节、无需 GPU，仅消费训推两端的布局描述与 checkpoint 清单，依序执行五个 pass 生成每个 worker 的 <code>WorkerPlan</code>，随后各 worker 严格按计划建连并登记映射。</p>
+<div class="hard"><span class="t">核心难点</span>
+  <p><b>一、五项编排决策高度耦合：</b>每段字节由谁供、节点内由哪张卡拉取、切分粒度以及 <code>unit</code> 聚合边界彼此依赖，单独决策必然冲突。</p>
+  <p><b>二、覆盖缺陷必须在发布前拦截：</b>若遗漏任意一段字节的来源，对应参数将静默停留在上一版本，而训练与推理进程照常推进且无显式报错。</p>
+</div>
+<ul class="bullets">
+  <li><b>① 源平铺（source tiling）与 ② 节点去重（node dedup）：</b>源平铺将稠密导出按 LPT（Longest Processing Time first，大份优先分配给当前最轻者）均摊至各训练卡，并为每个目标字节确定唯一 <code>holder</code>；节点去重识别同节点多卡共享的相同切片，同样按 LPT 仅指派一张卡跨网拉取，其余卡记入 <code>spread group</code> 留待机内广播。</li>
+  <li><b>③ 分片写入（sharded write）与 ④ 分块流水（block pipelining）：</b>分片写入将多卡共享的 Engram 表按行切分，为每行指定唯一写者以分摊写入压力；分块流水将每截来源切为 <code>stream</code>，再按 ≤ 64 MiB 拆成 <code>block</code> 并绑定对应源水位序号，使导出与跨网读取能够流水重叠。</li>
+  <li><b>⑤ 调度聚合（unit batching）与发布前强校验：</b>将成员与 <code>holder</code> 节点完全相同的 <code>stream</code> 聚合成约 1 GiB 的 <code>unit</code>（本作业将 59,636 条 <code>stream</code> 收敛为 548 个 <code>unit</code>），控制调度规模。计划发布前逐段校验两端版本一致性、每字节唯一来源、写越界/重叠及各节点对端数不超 <code>MAX_PEERS</code>；任一项失败即拒绝整个会话，绝不放行存在覆盖遗漏的计划（见图 11）。</li>
+</ul>
+<figure class="wide"><div class="ft">图 11　compiler：初始化阶段五步流水，将两端描述编译为各 worker 的 WorkerPlan</div><div class="scroll"><picture class="fig"><source media="(max-resolution: 1.05dppx)" srcset="figures/diagram-11-1x.webp"><source media="(min-resolution: 1.9dppx) and (max-resolution: 2.05dppx)" srcset="figures/diagram-11-2x.webp"><img class="fig" alt="编译器：初始化阶段把两端描述编成每个 worker 一份计划" width="1232" height="734" decoding="async" src="figures/diagram-11-default.webp"></picture></div></figure>
+
+<h4 id="s3-4-3">3.4.3　候选环与分条：为每个 <code>unit</code> 构建有界稀疏来源列表</h4>
+<p><code>unit</code> 划分完成后，还需为每个 <code>unit</code> 构建可供运行时选择的候选来源列表——既要引入已落地推理同伴分担上行流量，又要将训练与推理两侧的单机对端数严格压在 <code>MAX_PEERS = 55</code> 以内。</p>
+<div class="hard"><span class="t">核心难点</span>
+  <p><b>一、同伴侧与训练侧度数均会随规模膨胀：</b>同伴侧若对每个 <code>unit</code> 独立选源，单个 worker 参与的 <code>unit</code> 越多，累加对端数越多；训练侧则随推理节点数增长，直连同一训练主机的推理节点线性增加。</p>
+  <p><b>二、静态边界与动态调度时机相反：</b>候选对端必须在初始化阶段锁死以预先建连，实际读取对象则必须留待运行时按负载与故障即时决定。</p>
+</div>
+<ul class="bullets">
+  <li><b>同伴侧策略——候选环（candidate ring）锁死度数：</b>将同一 <code>unit</code> 的成员按（节点，名字）排成固定逻辑环，每个成员顺延选取固定数量（默认 <code>candidates = 3</code>）的跨节点同伴作为候选（跳过同节点成员）。由于环序全局一致，无论单个 worker 参与多少个 <code>unit</code>，其同伴对端集合均保持恒定，度数不再随 <code>unit</code> 数量增长。</li>
+  <li><b>训练侧策略——分条（stripes）与对位带入：</b>大规模集群下将训练主机与推理节点同步分为 <code>count</code> 组，第 <i>s</i> 条推理节点仅直连第 <i>s</i> 组训练主机；其余训练组的 <code>unit</code> 由对应条中<b>同位次成员（对位）</b>跨条带入，再在本条环内互为来源。推演至 <b>128 训练节点 + 384 推理节点</b>（分 8 条）时，相比全体全连接 <b>511</b>、不分条候选环 <b>384 / 134</b>，训练 / 推理单机最大对端数压至 <b>48 / 29</b>，均落在 <code>MAX_PEERS = 55</code> 预算内。</li>
+  <li><b>收口策略——统一有序来源列表：</b>上述两步的结果收敛为每个 <code>unit</code> 一张有序来源列表——序号 0 为原件（<code>@holders</code> 或对位带入者），后续序号为环内同伴；初始化照表预建连接与映射，运行时租约仅下发序号，故障换源直接复用该表（图 12）。</li>
+</ul>
+<figure class="wide"><div class="ft">图 12　候选环与分条：每个 unit 的稀疏来源列表（初始化定范围，运行时选一位）</div><div class="scroll"><picture class="fig"><source media="(max-resolution: 1.05dppx)" srcset="figures/diagram-12-1x.webp"><source media="(min-resolution: 1.9dppx) and (max-resolution: 2.05dppx)" srcset="figures/diagram-12-2x.webp"><img class="fig" alt="候选：每个 unit 一张来源列表，初始化阶段定死，运行时只选一位" width="1232" height="524" decoding="async" src="figures/diagram-12-default.webp"></picture></div></figure>
+
+<h3 id="s3-5">3.5　运行时动态租约调度：释放推理侧上行带宽</h3>
+<p>候选范围在初始化阶段定死后，运行时仅剩一个核心决策——<b>本步每个 <code>unit</code> 从哪一个可用来源读取</b>。该决策由独立子进程运行的 <code>coordinator</code>（<code>CoordinatorProcess</code>）以租约协议完成：worker 维持在途最多 3 份租约，不足时发 <code>ask(n)</code> 申请，依 <code>grant(unit, src)</code> 指定的来源序号执行单边 RDMA 读，完成后回报 <code>done</code>（释放额度并即刻转为同伴来源），失败则回报 <code>fail</code> 退回重申。</p>
+<div class="hard"><span class="t">核心难点</span>
+  <p><b>一、控制面本身不能演变为新瓶颈：</b>16 台 H200 验收作业单步产生 4,388 份租约；扩展至 128 训 + 384 推时单步控制消息约 94 万条，单一进程难以承受，若与训练驱动共用 Python 进程更会受 GIL 争抢拖慢。</p>
+  <p><b>二、全网供给状态瞬息万变：</b>同步开始瞬间没有任何推理同伴落地，数秒内各 <code>unit</code> 副本数即从 0 增长至数十；此刻空闲的源节点，下一毫秒即可能满载。</p>
+</div>
+<ul class="bullets">
+  <li><b>选 <code>unit</code> 策略——稀缺优先（<code>rarest-first</code>）：</b>在发起 <code>ask</code> 的 worker 尚缺的 <code>unit</code> 中，优先授予当前全网副本数最少的 <code>unit</code>，使稀缺权重尽早落地并转化为新的同伴来源。为避免同步刚开始所有 <code>unit</code> 已落地数均为 0 时并发 <code>ask</code> 挤向同一个 <code>unit</code>，副本数定义为 <code>have + coming</code>（已落地数 + 已授出在途租约数），使并发请求自动分散至不同 <code>unit</code>。</li>
+  <li><b>选来源策略——最低负载优先（<code>least-loaded</code>）：</b>在选中 <code>unit</code> 的来源列表中，先排除本 worker 读失败过（<code>bad</code>）、尚未落地、本步已停用（<code>down</code>）及所在节点已满额的来源，再从余下可用来源中取<b>源节点在供租约数 <code>serving</code> 最小者</b>（平手取序号小者，即优先原件）。由于导出缓冲在主机内存、单 <code>unit</code> 可跨多卡，并发上限（<code>serving &lt;= 16</code>）按源节点而非单卡计账；暂无满足条件来源时挂起请求，待额度归还或同伴回报 <code>done</code> 即时唤醒；租约超时仅释放 <code>serving</code> 额度，不中断在途读取，<code>done</code> 照常有效。</li>
+  <li><b>控制面扩展策略——轻量本地计数与多进程分片：</b><code>coordinator</code> 仅维护少量就地增减的计数表，排序仅限于发起 <code>ask</code> 的单 worker 未完成 <code>unit</code> 集合；运行于独立 <code>CoordinatorProcess</code> 子进程隔离与训练驱动的 Python GIL 争抢，并按租约负载（每分片预算 14,000 份租约，上限 16 个分片）将 <code>holder</code> 按整节点切分至多个分片进程，各自独立计账节点出口额度。</li>
+</ul>
+<p>在此策略下，同伴分担比例随拓扑与进度自适应形成而无需静态配置：验收作业单步 4,388 份租约中有 2,099 份（<b>48%</b>）自动由已落地推理同伴供给，训练源越少、推理副本越多，同伴分担比例越高。整步仅交互 8,467 条轻量控制消息，全部权重字节经单边 RDMA 直读，不经过 <code>coordinator</code>（完整协议、调度策略与单 <code>unit</code> 时序见图 13）。</p>
+<figure class="wide"><div class="ft">图 13　运行时动态调度：coordinator 以租约决定每个 unit 本步的读取来源</div><div class="scroll"><picture class="fig"><source media="(max-resolution: 1.05dppx)" srcset="figures/diagram-13-1x.webp"><source media="(min-resolution: 1.9dppx) and (max-resolution: 2.05dppx)" srcset="figures/diagram-13-2x.webp"><img class="fig" alt="运行时调度：租约协议、调度策略与一个 unit 的时序" width="1232" height="717" decoding="async" src="figures/diagram-13-default.webp"></picture></div></figure>
+
+<h3 id="s3-6">3.6　多级 fail-over 与故障隔离</h3>
+<p>脱离全局集合通信组并复用同一张来源列表后，系统能够在正常路径不增加额外步骤的前提下，按故障影响范围实现从单条网卡路径到整个推理副本的四级隔离吸收，<b>任何一级均无需重建整组</b>。</p>
+<div class="hard"><span class="t">核心难点</span>
+  <p><b>一、故障范围与观测信号各异：</b>涵盖单条 <b>Rail</b>（本端网卡至对端网卡链路）闪断、单一同伴停滞乃至整台推理机掉电，外在信号表现为单次读取<b>报错</b>、长时间<b>无进展</b>与连接<b>断连</b>三类。</p>
+  <p><b>二、慢不等于坏：</b>某个 <code>receiver</code> 暂时变慢不能直接判死丢弃进度；某个 <code>holder</code> 对单一 <code>receiver</code> 阻塞时，也不应盲目整机停用而影响其服务其余 <code>receiver</code>。</p>
+  <p><b>三、换源必须保证不重读、不并发覆写：</b>已落地 <code>block</code> 不可重复拉取；在途失败读请求尚未返回前，同一 <code>block</code> 不可立即重发，以防原来源仍在向同一显存区间写入。</p>
+</div>
+<ul class="bullets">
+  <li><b>换源策略——复用来源列表，不重读、不并发覆写：</b>同一来源连续读失败 3 次（或水位超时无进展、对端 <code>hyxferd</code> 退出）即回报 <code>fail</code> 交回 <code>coordinator</code>，重新按最低负载策略选取其余可用候选；已落地 <code>block</code> 不重读，且待在途失败读返回后再将未完成 <code>block</code> 重新入队，避免同一 <code>block</code> 被双源并发覆写。</li>
+  <li><b>四级分层处置策略——按故障范围逐级吸收，仅上报不可判定故障：</b>网卡层由 <code>hyxferd</code> 在 <b>item</b>（512 KiB）粒度改走备选 Rail（最多 3 条），短时连续报错或重传耗尽即熔断，经退避冷却后探测恢复；来源层由 <code>receiver</code> 触发换源；调度层由 <code>coordinator</code> 按证据收敛隔离粒度——同伴读失败将整副本本步标 <code>down</code> 停用，<code>holder</code> 读失败仅对该 worker 的对应 <code>unit</code> 标 <code>bad</code>，若与 <code>coordinator</code> 断连则未授 <code>unit</code> 回落直读 <code>@holders</code>；副本层在开启 <code>evict_failed</code> 后，由 HyTuner 将报错、超期未回复或掉电的副本剔出本步，其余照常完成，修复后独立 <code>join</code>。</li>
+  <li><b>不可恢复故障策略——确定性异常当场具名拦截：</b>对参数地址被替换（保护 CUDA graph，抛 <code>ReceiveError</code>）、共用 Engram 表的副本落后（行数据可能已半写）、以及与本机 <code>hyxferd</code> 失联（抛 <code>DrainError</code> 并保留目标内存）三类确定性异常，当场具名报错，不做模糊兜底。</li>
+</ul>
+<p>实测主动终止推理节点 <code>hyxferd</code> 进程后，系统自动完成故障副本剔除，其余副本照常完成本步同步；验收作业全程失败 0、逾期 0（换源时序与四级分层处置见图 14）。</p>
+<figure class="wide"><div class="ft">图 14　多级 fail-over：来源失效即换源，其余故障按范围四级隔离</div><div class="scroll"><picture class="fig"><source media="(max-resolution: 1.3dppx)" srcset="figures/diagram-14-1x.webp"><source media="(min-resolution: 1.7dppx) and (max-resolution: 2.4dppx)" srcset="figures/diagram-14-2x.webp"><img class="fig" alt="fail-over：换源与逐级处理" width="1232" height="720" decoding="async" src="figures/diagram-14-default.webp"></picture></div></figure>
+
+<h3 id="s3-7">3.7　全路径负载均衡：字节路径上的五处决策</h3>
+<p>权重字节从训练卡出发直至落入全部推理卡，依次流经训练卡出口、源节点出口、两端网卡、推理节点入口与机内互联五类资源。方案未将全部均衡逻辑堆入单一中心调度器，而是按照信息出现时刻，拆分为字节路径上五处各自简洁的决策。</p>
+<div class="hard"><span class="t">核心难点</span>
+  <p><b>一、整步耗时取决于最不均衡的一环：</b>五类资源串联在同一传输路径上，任一环节出现热点都会拖慢全局完成时间。</p>
+  <p><b>二、决策所需信息出现在三个不同时刻：</b>两端持有与需求在初始化阶段即确定；各节点当前供给租约数仅运行时可知；单次读取的内存物理亲和位置直至提交一刻才确定，没有任何组件可同时掌握全部三类信息。</p>
+  <p><b>三、运行时决策伴随控制面通信代价：</b>留至运行时的决定越多，控制消息开销越大；但全部静态写死又无法适应负载波动。</p>
+</div>
+<ul class="bullets">
+  <li><b>初始化阶段三处静态策略（由 <code>compiler</code> 一次编定，运行时无需协商）：</b><b>① 源平铺</b>均衡训练卡出口，按 LPT 将稠密导出均摊至各训练卡，平铺匹配优先取覆盖最远且已分配最少的 <code>holder</code>；<b>④ 节点去重</b>均衡推理节点入口，共享切片仅派一张卡拉取，按 LPT 将负载分配给全节点当前最轻的卡；<b>⑤ 机内扇出</b>利用机内互联带宽，随 ④ 确定组内读取者，收尾按每批 128 份成批广播给其余卡（支持关闭）。</li>
+  <li><b>运行时两处轻量策略（就地决策、极低控制开销）：</b><b>② 租约调度</b>均衡源节点出口，<code>coordinator</code> 按「稀缺优先 + 节点级最低负载（<code>serving &lt;= 16</code>）」动态授租，整步仅 8,467 条控制消息；<b>③ 网卡条带</b>均衡两端多张网卡，每次提交读取时由 <code>receiver</code> 与 <code>hyxferd</code> 就地选配离本端内存最近的网卡并在同距离网卡间轮转，主机内存读至少切分为 16 个子块以铺满同侧多张网卡，不经过 <code>coordinator</code>。</li>
+  <li><b>单点单责、沿路径衔接：</b><code>compiler</code> 不感知运行时负载，<code>coordinator</code> 不感知网卡拓扑，<code>hyxferd</code> 不感知 <code>unit</code> 语义——五处策略各自清晰独立，沿字节路径串联后共同维持全链路负载均衡（图 15）。</li>
+</ul>
+<figure class="wide"><div class="ft">图 15　全路径负载均衡：字节路径上的五处决策，各自均衡一种资源</div><div class="scroll"><picture class="fig"><source media="(max-resolution: 1.05dppx)" srcset="figures/diagram-15-1x.webp"><source media="(min-resolution: 1.9dppx) and (max-resolution: 2.05dppx)" srcset="figures/diagram-15-2x.webp"><img class="fig" alt="负载均衡：字节路径上的五处决策" width="1232" height="528" decoding="async" src="figures/diagram-15-default.webp"></picture></div></figure>
+</section>
+
+<!-- ==================== 四、底层通用传输层：hy-xfer ==================== -->
+<section class="sec" id="s4">
+<h2>四、底层通用传输层：<code>hy-xfer</code></h2>
+<p><code>hy-xfer</code> 是面向大规模 AI 集群构建的<b>通用节点级 RDMA 内存传输守护进程（<code>hyxferd</code>）</b>，原生支持 <b>RoCEv2（ConnectX-7/8、LAG）、InfiniBand 与 AWS EFAv3</b> 等多种计算网卡协议，对 GPU / 昇腾 NPU 驱动零侵入，实现任意两节点间（含 <b>GPU↔NPU 跨厂商异构</b>）<b>HBM、DDR 与本地 SSD</b> 的高速单边搬运（双机昇腾 950PR 实测达 <b>93%–97% 线速</b>）。其核心设计围绕三项原则展开：</p>
+<div class="cols3">
+  <div class="card good"><b>多网卡适配与节点级仲裁</b>单机单一 <code>hyxferd</code> 独占全机网卡，按单卡自动匹配 RoCEv2 / IB / EFAv3 后端（支持容器多 VF 隔离、PCIe 亲和选卡与 QoS 透传），由全局 <code>Scheduler + Policy</code> 统一仲裁拥塞与优先级，业务侧零网络配置。</div>
+  <div class="card good"><b>声明式 Layout 与跨硬件 P2P</b>两端初始化各声明一次内存排布，由网卡按 CopyPair 直搬非连续切片；守护进程零 CUDA/CANN 驱动依赖，屏蔽厂商差异实现任意 P2P 互通，使上层绕开 <b>NCCL ✕ HCCL</b> 限制原生跑通异构 RL（图 16）。</div>
+  <div class="card good"><b>纯传输、多场景复用</b>坚持单边读写、对端 CPU 零参与，不耦合缓存或集合通信语义；同一套底座打通 HBM / DDR / SSD 三层介质，统一支撑 RL 权重同步、PD 分离 KV 与分布式 KV Store。</div>
+</div>
+<figure class="wide"><div class="ft">图 16　hy-xfer 多网卡/跨硬件统一底座与 GPU/NPU 异构 RL 权重同步</div><div class="scroll"><svg xmlns="http://www.w3.org/2000/svg" width="1232" viewBox="0 0 1232 662" role="img" aria-label="hy-xfer 多网卡/跨硬件统一底座与 GPU/NPU 异构 RL 权重同步"><title>hy-xfer 异构与多网卡底座</title><defs><marker id="a1f3a5f" markerWidth="8" markerHeight="8" refX="7.2" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0.4 L8,4 L0,7.6 z" fill="#1f3a5f"/></marker><marker id="a4a7fb5" markerWidth="8" markerHeight="8" refX="7.2" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0.4 L8,4 L0,7.6 z" fill="#4a7fb5"/></marker></defs><g transform="translate(26,26)"><rect x="0" y="0.5" width="4" height="17" rx="1" fill="#1f3a5f" class="datum"/><text x="12" y="14" font-size="16" font-weight="650" fill="#243540">hy-xfer 统一底座：多网卡/多协议任意 P2P，原生解锁 GPU + NPU 异构 RL</text><path d="M602.328,9 L1180,9" stroke="#c3ccd3" stroke-width="1.2"/><circle cx="9.5" cy="73" r="9.5" fill="#243540"/><text x="9.5" y="77.4" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">1</text><text data-h2="1" x="25" y="78" font-size="14.5" font-weight="650" fill="#243540">跨厂商异构 RL：集合广播无法建组，hy-xfer + hy-checkpoint-engine 单边 P2P 直接贯通</text><rect x="0" y="96" width="428" height="246" rx="6" fill="#ffffff" stroke="#e2c4c4"/><rect x="0.6" y="96.6" width="426.8" height="32" rx="5.4" fill="#fdecec" class="datum"/><rect x="0.6" y="122" width="426.8" height="6.6" rx="0" fill="#fdecec" class="datum"/><path d="M0.6,128.6 L427.4,128.6" stroke="#e2c4c4" stroke-width="1"/><text x="14" y="117.5" font-size="13.5" font-weight="650" fill="#8f3434">集合广播（vllm_nccl / vllm_hccl）</text><text x="414" y="117.5" font-size="13" font-weight="650" text-anchor="end" fill="#8f3434">无法建组</text><rect x="16" y="150" width="152" height="114" rx="5" fill="#e8f1f8" stroke="#4a7fb5" class="datum"/><text x="92" y="174" font-size="13" font-weight="650" text-anchor="middle" fill="#1d4a77">NVIDIA GPU 训练池</text><text x="92" y="196" font-size="13" text-anchor="middle" fill="#68757e">H20 / H200 / B300</text><rect x="30" y="216" width="124" height="30" rx="4" fill="#ffffff" stroke="#4a7fb5" class="datum"/><text x="92" y="235.7" font-size="13" font-weight="650" text-anchor="middle" fill="#1d4a77">NCCL 通信域</text><rect x="260" y="150" width="152" height="114" rx="5" fill="#e6f4ec" stroke="#4f9471" class="datum"/><text x="336" y="174" font-size="13" font-weight="650" text-anchor="middle" fill="#1f5f45">昇腾 NPU 推理池</text><text x="336" y="196" font-size="13" text-anchor="middle" fill="#68757e">Ascend 950PR</text><rect x="274" y="216" width="124" height="30" rx="4" fill="#ffffff" stroke="#4f9471" class="datum"/><text x="336" y="235.7" font-size="13" font-weight="650" text-anchor="middle" fill="#1f5f45">HCCL 通信域</text><path d="M174,231 L200,231" stroke="#bf5a5a" stroke-width="1.8" stroke-dasharray="4 3"/><path d="M228,231 L254,231" stroke="#bf5a5a" stroke-width="1.8" stroke-dasharray="4 3"/><path d="M206.5,223.5 L221.5,238.5 M221.5,223.5 L206.5,238.5" stroke="#bf5a5a" stroke-width="2.4" fill="none"/><text x="214" y="188" font-size="13" font-weight="650" text-anchor="middle" fill="#8f3434">互不互通</text><text x="214" y="208" font-size="13" text-anchor="middle" fill="#68757e">通信库割裂</text><rect x="16" y="282" width="396" height="46" rx="4" fill="#fdf6f6" stroke="#e6c4c4" class="datum"/><text x="28" y="302" font-size="13" font-weight="650" fill="#8f3434">集合广播要求全员加入同一厂商通信组：</text><text x="28" y="321" font-size="13" fill="#68757e">GPU 训练 + NPU 推理场景下方案直接不可用</text><rect x="448" y="96" width="732" height="246" rx="6" fill="#ffffff" stroke="#9fb9d3"/><rect x="448.6" y="96.6" width="730.8" height="32" rx="5.4" fill="#e8f1f8" class="datum"/><rect x="448.6" y="122" width="730.8" height="6.6" rx="0" fill="#e8f1f8" class="datum"/><path d="M448.6,128.6 L1179.4,128.6" stroke="#9fb9d3" stroke-width="1"/><text x="462" y="117.5" font-size="13.5" font-weight="650" fill="#1f3a5f">hy-xfer + hy-checkpoint-engine</text><text x="1166" y="117.5" font-size="13" font-weight="650" text-anchor="end" fill="#1f3a5f">去通信组 · 单边 P2P 直通</text><rect x="464" y="144" width="232" height="132" rx="5" fill="#e8f1f8" stroke="#4a7fb5" class="datum"/><text x="476" y="166" font-size="13" font-weight="650" fill="#1d4a77">NVIDIA GPU 训练池</text><text x="476" y="186" font-size="13" fill="#68757e">holder · 导出缓冲 (DDR / HBM)</text><text x="476" y="206" font-size="13" fill="#68757e">按目标布局打包 · 零 NPU 依赖</text><rect x="476" y="222" width="208" height="22" rx="4" fill="#ffffff" stroke="#4a7fb5" class="datum"/><text x="580" y="237.7" font-size="13" text-anchor="middle" fill="#1d4a77">dma-buf / nvidia_peermem</text><rect x="476" y="248" width="208" height="20" rx="4" fill="#ffffff" stroke="#8daed0" class="datum"/><text x="580" y="262.7" font-size="13" text-anchor="middle" fill="#1d4a77">统一 Layout + 原子水位</text><rect x="878" y="144" width="286" height="74" rx="5" fill="#e6f4ec" stroke="#4f9471" class="datum"/><text x="890" y="165" font-size="13" font-weight="650" fill="#1f5f45">昇腾 950PR NPU 推理池（receiver）</text><text x="890" y="185" font-size="13" fill="#68757e">直写 NPU HBM 原址 + Host Engram</text><text x="890" y="205" font-size="13" fill="#1f5f45">hyxferd · npu_peermem · 机内 HCCL</text><rect x="878" y="228" width="286" height="48" rx="5" fill="#f5f9fd" stroke="#4a7fb5" class="datum" stroke-dasharray="4 3"/><text x="890" y="248" font-size="13" font-weight="650" fill="#1d4a77">同会话可混挂 NVIDIA GPU 推理池</text><text x="890" y="267" font-size="13" fill="#68757e">单源同时服务 H20 + 950PR 混合池</text><path d="M704,181 L870,181" stroke="#1f3a5f" stroke-width="2.4" fill="none" marker-end="url(#a1f3a5f)"/><text x="787" y="171" font-size="13" font-weight="650" text-anchor="middle" fill="#1f3a5f">单边 RDMA READ</text><text x="787" y="199" font-size="13" text-anchor="middle" fill="#68757e">标准 RoCEv2 以太网</text><text x="787" y="218" font-size="13" text-anchor="middle" fill="#68757e">对端 CPU 零参与</text><path d="M714,183 L714,252 L870,252" stroke="#4a7fb5" stroke-width="1.6" fill="none" stroke-dasharray="4 3" marker-end="url(#a4a7fb5)"/><rect x="464" y="288" width="700" height="40" rx="4" fill="#f2faf5" stroke="#8abca0" class="datum"/><text x="476" y="312.5" font-size="13" font-weight="650" fill="#1f5f45">跨厂商实测：H20 → 950PR（112 GiB A5B）单轮直拉 2.48 s · 87.5 GB/s（87.5% 线速，逐字节一致）</text><circle cx="9.5" cy="369" r="9.5" fill="#243540"/><text x="9.5" y="373.4" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">2</text><text data-h2="1" x="25" y="374" font-size="14.5" font-weight="650" fill="#243540">hy-xfer 节点级统一底座：多计算网卡协议 · 跨硬件零驱动注册 · 三层介质全互通</text><rect x="0" y="392" width="380" height="216" rx="6" fill="#ffffff" stroke="#4a6488"/><rect x="0.6" y="392.6" width="378.8" height="32" rx="5.4" fill="#f2f5f9" class="datum"/><rect x="0.6" y="418" width="378.8" height="6.6" rx="0" fill="#f2f5f9" class="datum"/><path d="M0.6,424.6 L379.4,424.6" stroke="#4a6488" stroke-width="1"/><text x="14" y="413.5" font-size="13.5" font-weight="650" fill="#1f3a5f">多计算网卡与多互联协议</text><text x="366" y="413.5" font-size="13" font-weight="650" text-anchor="end" fill="#1f3a5f">自动适配 · 零配置</text><rect x="14" y="438" width="352" height="34" rx="4" fill="#f7f9fc" stroke="#c8d4e0" class="datum"/><text x="26" y="459.5" font-size="13" font-weight="650" fill="#1f3a5f">RoCEv2</text><text x="114" y="459.5" font-size="13" fill="#68757e">ConnectX-7 / CX-8 · 双口 LAG Bond</text><rect x="14" y="480" width="352" height="34" rx="4" fill="#f7f9fc" stroke="#c8d4e0" class="datum"/><text x="26" y="501.5" font-size="13" font-weight="650" fill="#1f3a5f">InfiniBand</text><text x="114" y="501.5" font-size="13" fill="#68757e">标准 ibverbs RC 高速直连</text><rect x="14" y="522" width="352" height="34" rx="4" fill="#f7f9fc" stroke="#c8d4e0" class="datum"/><text x="26" y="543.5" font-size="13" font-weight="650" fill="#1f3a5f">AWS EFAv3</text><text x="114" y="543.5" font-size="13" fill="#68757e">SRD 共享 QP 池 · 低建链开销</text><rect x="14" y="564" width="352" height="34" rx="4" fill="#f7f9fc" stroke="#c8d4e0" class="datum"/><text x="26" y="585.5" font-size="13" font-weight="650" fill="#1f3a5f">容器自动治理</text><text x="114" y="585.5" font-size="13" fill="#68757e">多 VF 隔离 · PCIe 亲和 · QoS 透传</text><rect x="400" y="392" width="380" height="216" rx="6" fill="#ffffff" stroke="#3a8f8f"/><rect x="400.6" y="392.6" width="378.8" height="32" rx="5.4" fill="#edf7f6" class="datum"/><rect x="400.6" y="418" width="378.8" height="6.6" rx="0" fill="#edf7f6" class="datum"/><path d="M400.6,424.6 L779.4,424.6" stroke="#3a8f8f" stroke-width="1"/><text x="414" y="413.5" font-size="13.5" font-weight="650" fill="#1f5f5f">跨硬件零驱动与三层介质</text><text x="766" y="413.5" font-size="13" font-weight="650" text-anchor="end" fill="#1f5f5f">任意节点 P2P</text><rect x="414" y="438" width="352" height="44" rx="4" fill="#f6fbfb" stroke="#b6d8d6" class="datum"/><text x="426" y="456" font-size="13" font-weight="650" fill="#1f5f5f">hyxferd 零驱动依赖（不加载 CUDA / CANN）</text><text x="426" y="475" font-size="13" fill="#68757e">兼容 dma-buf · nvidia_peermem · npu_peermem</text><rect x="414" y="498" width="94" height="48" rx="4" fill="#e8f1f8" stroke="#4a7fb5" class="datum"/><text x="461" y="518" font-size="13" font-weight="650" text-anchor="middle" fill="#1d4a77">HBM</text><text x="461" y="537" font-size="13" text-anchor="middle" fill="#68757e">GPU / NPU</text><path d="M511,516 L540,516" stroke="#1f3a5f" stroke-width="1.5" fill="none" marker-end="url(#a1f3a5f)"/><path d="M540,530 L511,530" stroke="#1f3a5f" stroke-width="1.5" fill="none" marker-end="url(#a1f3a5f)"/><rect x="543" y="498" width="94" height="48" rx="4" fill="#edf7f6" stroke="#3a8f8f" class="datum"/><text x="590" y="518" font-size="13" font-weight="650" text-anchor="middle" fill="#1f5f5f">DDR</text><text x="590" y="537" font-size="13" text-anchor="middle" fill="#68757e">锁页主机内存</text><path d="M640,516 L669,516" stroke="#1f3a5f" stroke-width="1.5" fill="none" marker-end="url(#a1f3a5f)"/><path d="M669,530 L640,530" stroke="#1f3a5f" stroke-width="1.5" fill="none" marker-end="url(#a1f3a5f)"/><rect x="672" y="498" width="94" height="48" rx="4" fill="#fdf0dd" stroke="#c57f23" class="datum"/><text x="719" y="518" font-size="13" font-weight="650" text-anchor="middle" fill="#8a5210">NVMe SSD</text><text x="719" y="537" font-size="13" text-anchor="middle" fill="#68757e">io_uring 直读</text><rect x="414" y="560" width="352" height="36" rx="4" fill="#f7f9fc" stroke="#c8d4e0" class="datum"/><text x="426" y="582.5" font-size="13" fill="#243540">机内 + 跨机 15 条路径全对称 · 声明式 Layout 直搬</text><rect x="800" y="392" width="380" height="216" rx="6" fill="#ffffff" stroke="#4f9471"/><rect x="800.6" y="392.6" width="378.8" height="32" rx="5.4" fill="#e6f4ec" class="datum"/><rect x="800.6" y="418" width="378.8" height="6.6" rx="0" fill="#e6f4ec" class="datum"/><path d="M800.6,424.6 L1179.4,424.6" stroke="#4f9471" stroke-width="1"/><text x="814" y="413.5" font-size="13.5" font-weight="650" fill="#1f5f45">同一守护进程，多场景复用</text><text x="1166" y="413.5" font-size="13" font-weight="650" text-anchor="end" fill="#1f5f45">纯传输定位</text><rect x="814" y="438" width="352" height="46" rx="4" fill="#ffffff" stroke="#4a7fb5" class="datum"/><rect x="814" y="438" width="4" height="46" rx="1" fill="#4a7fb5" class="datum"/><text x="828" y="457" font-size="13" font-weight="650" fill="#1d4a77">RL 权重同步（HyCE）</text><text x="828" y="476" font-size="13" fill="#68757e">H200 / B300 / PRO5000H / 950PR · 5.3–14.1×</text><rect x="814" y="494" width="352" height="46" rx="4" fill="#ffffff" stroke="#4f9471" class="datum"/><rect x="814" y="494" width="4" height="46" rx="1" fill="#4f9471" class="datum"/><text x="828" y="513" font-size="13" font-weight="650" fill="#1f5f45">PD 分离 KV 传输</text><text x="828" y="532" font-size="13" fill="#68757e">B300 对比 NIXL：TTFT P99 -23.5% · CPU -21.6%</text><rect x="814" y="550" width="352" height="46" rx="4" fill="#ffffff" stroke="#7a63b0" class="datum"/><rect x="814" y="550" width="4" height="46" rx="1" fill="#7a63b0" class="datum"/><text x="828" y="569" font-size="13" font-weight="650" fill="#4e3d7a">分布式 KV Store</text><text x="828" y="588" font-size="13" fill="#68757e">96 卡 H200 均载 22.6 ms（3.79×），跨机 -80%</text><rect x="0" y="33.5" width="15" height="12" rx="2" fill="#e8f1f8" stroke="#4a7fb5" class="datum"/><text x="21" y="44.5" font-size="13" fill="#68757e">NVIDIA GPU 节点</text><rect x="147.65" y="33.5" width="15" height="12" rx="2" fill="#e6f4ec" stroke="#4f9471" class="datum"/><text x="168.65" y="44.5" font-size="13" fill="#68757e">昇腾 950PR NPU 节点</text><rect x="321.3" y="33.5" width="15" height="12" rx="2" fill="#fbeeee" stroke="#bf5a5a" class="datum"/><text x="342.3" y="44.5" font-size="13" fill="#68757e">通信域阻断（无法建组）</text><path d="M507.3,39.5 L531.3,39.5" stroke="#1f3a5f" stroke-width="1.8" marker-end="url(#a1f3a5f)"/><text x="537.3" y="44.5" font-size="13" fill="#68757e">hy-xfer 单边 RDMA P2P（跨硬件/多协议互通）</text><path d="M672.991,73 L1180,73" stroke="#c3ccd3" stroke-width="1"/><path d="M602.05,369 L1180,369" stroke="#c3ccd3" stroke-width="1"/></g></svg></div></figure>
+<div class="callout"><b>多场景通用能力验证：</b>除 RL 权重同步外，同一套 <code>hy-xfer</code> 已在两类高频推理场景规模验证——<b>PD 分离 KV 传输</b>（B300 对比 NIXL）：TTFT P90 降 <b>14.4%</b>、P99 降 <b>23.5%</b>、CPU 占用降 <b>21.6%</b>；<b>分布式 KV Store</b>（96 卡 H200）：平均 HBM 加载 <b>22.6 ms</b>（快 <b>3.79×</b>、跨机流量降 <b>80.1%</b>），64 卡 B300 EFAv3 256K 暖轮 TTFT P99 低至 <b>2.05 s</b>。</div>
+</section>
+
+<!-- ==================== 五、实测效果与多形态验证 ==================== -->
+<section class="sec" id="s5">
+<h2>五、实测效果与多形态验证</h2>
+
+<h3 id="s5-1">5.1　端到端验收与多形态泛化验证</h3>
+<p>在 16 台 H200（8 训 64 卡 + 8 推 64 卡，PD 分离）A12B MoE 集群上对比线上基线 <code>vllm_nccl</code>（开启 <code>skip_gather</code>）：<b>单次 <code>refit</code> 由 12.7–13.8 秒降至 2.40–2.44 秒（提速 5.3–5.7×）</b>，其中 <code>holder</code> 导出 0.26–0.34 s、<code>receiver</code> 传输 2.03–2.09 s（与导出经水位重叠）、收尾 <code>finish</code> 0.31–0.32 s；每推理节点跨网仅收 <b>294.9 GB</b>（达一整份理论下限），训练显存峰值（<b>94.5 GiB</b>）与基线持平。</p>
+<p>保持引擎默认参数不变，在同一集群上逐项切换训练并行、推理并行、PD 分离与卸载配置，各形态传输稳定在 <b>1.69–2.09 秒</b>，基准 4 版本共 <b>43,380 项参数</b>及全部形态均与基线逐参数一致（gsm8k <b>0.947</b>），含定期存档的 8 步 9 次 <code>refit</code> 失败 0、逾期 0：</p>
+<div class="tablebox"><table>
+<thead><tr><th class="nowrap" style="width:16%">实验组</th><th style="width:45%">配置说明（相对基准的变化项）</th><th class="ctr" style="width:13%">导出</th><th class="ctr" style="width:13%">传输</th><th class="ctr" style="width:13%">校验结果</th></tr></thead>
+<tbody>
+<tr><td class="nowrap"><b>基准配置</b></td><td>训练 <code>PP2×CP32×EP32</code>（开启参数/优化器/梯度三种卸载）；推理 PD 分离（prefill <code>PP4</code> + decode <code>DP8×EP8</code>）</td><td class="ctr">0.26–0.34 s</td><td class="ctr">2.03–2.09 s</td><td class="ctr">逐参数一致</td></tr>
+<tr><td class="nowrap"><b>换训练并行</b></td><td>训练切分改为 <code>PP4×CP16×EP16</code>，推理与卸载不变</td><td class="ctr">0.26–0.27 s</td><td class="ctr">1.82–1.99 s</td><td class="ctr">逐参数一致</td></tr>
+<tr><td class="nowrap"><b>换推理并行</b></td><td>推理切分改为 prefill <code>PP2</code>（8 个副本）+ decode <code>DP4×EP4</code>（4 个副本），训练与卸载不变</td><td class="ctr">0.25–0.26 s</td><td class="ctr">1.82–2.02 s</td><td class="ctr">逐参数一致</td></tr>
+<tr><td class="nowrap"><b>关闭 PD 分离</b></td><td>推理不再区分 prefill / decode，统一为单角色 <code>DP8×EP8</code>，训练与卸载不变</td><td class="ctr">0.25–0.26 s</td><td class="ctr">1.69–1.95 s</td><td class="ctr">逐参数一致</td></tr>
+<tr><td class="nowrap"><b>关闭训练卸载</b></td><td>关闭训练侧参数、优化器与梯度三种卸载（参数常驻显存），并行切分不变</td><td class="ctr">0.25–0.28 s</td><td class="ctr">1.86–1.99 s</td><td class="ctr">逐参数一致</td></tr>
+</tbody></table></div>
+
+<h3 id="s5-2">5.2　多硬件平台、跨厂商异构与兼容性验证</h3>
+<p>同一套引擎已在 <b>H200、H20、B300（RoCEv2 / EFAv3）、PRO5000H 与昇腾 950PR</b> 完成端到端部署与逐字节一致性验收，并实机打通 <b>H20 GPU → 昇腾 950PR NPU</b> 跨厂商异构权重同步：</p>
+
+<div class="cmp-wrap"><table class="cmp compact">
+<thead><tr>
+  <th class="nowrap" style="width:23%">硬件平台与互联</th>
+  <th class="nowrap" style="width:19%">模型与部署拓扑</th>
+  <th class="nowrap" style="width:17%">量化方案</th>
+  <th class="ctr" style="width:14%">广播基线</th>
+  <th class="ctr" style="width:14%">HyCE 实测</th>
+  <th class="ctr" style="width:13%">加速 / 突破</th>
+</tr></thead>
+<tbody>
+<tr>
+  <td class="nowrap"><b>H200 · 128 卡</b>（RoCEv2）</td>
+  <td class="nowrap">A12B · PD 分离</td>
+  <td class="nowrap"><code>w4a16</code> / <code>w8a16</code></td>
+  <td class="ctr">12.7 – 15.0 s</td>
+  <td class="ctr"><b>2.40 – 2.50 s</b></td>
+  <td class="ctr"><span class="spd">5.3 – 6.0×</span></td>
+</tr>
+<tr>
+  <td class="nowrap"><b>B300 · 128 卡</b>（EFAv3）</td>
+  <td class="nowrap">A12B · 16×DP4/EP4</td>
+  <td class="nowrap"><code>fp8_per_block</code></td>
+  <td class="ctr">30.70 s</td>
+  <td class="ctr"><b>2.49 s</b></td>
+  <td class="ctr"><span class="spd">12.3×</span></td>
+</tr>
+<tr>
+  <td class="nowrap"><b>B300 · 128 卡</b>（EFAv3）</td>
+  <td class="nowrap">A12B · 16×DP4/EP4</td>
+  <td class="nowrap"><code>experts_int8</code></td>
+  <td class="ctr">31.13 s</td>
+  <td class="ctr"><b>2.21 s</b></td>
+  <td class="ctr"><span class="spd">14.1×</span></td>
+</tr>
+<tr>
+  <td class="nowrap"><b>PRO5000H · 128 卡</b>（RoCEv2）</td>
+  <td class="nowrap">A12B · PD 4P+4D</td>
+  <td class="nowrap"><code>experts_int8</code></td>
+  <td class="ctr">71.35 s</td>
+  <td class="ctr"><b>5.65 – 6.04 s</b></td>
+  <td class="ctr"><span class="spd">11.8 – 12.6×</span></td>
+</tr>
+<tr>
+  <td class="nowrap"><b>昇腾 950PR · 64 卡</b>（RoCEv2）</td>
+  <td class="nowrap">A12B · PD 2P+2D</td>
+  <td class="nowrap"><code>BF16</code> / <code>MXFP8</code></td>
+  <td class="ctr">88.86 s（HCCL）</td>
+  <td class="ctr"><b>8.16 s / 7.83 s</b></td>
+  <td class="ctr"><span class="spd">10.9× / 11.4×</span></td>
+</tr>
+<tr class="hetero">
+  <td class="nowrap"><b>H20 GPU → 昇腾 950PR 异构</b></td>
+  <td class="nowrap">A5B · 跨厂商直拉</td>
+  <td class="nowrap"><code>BF16</code>（及 MXFP8 对齐）</td>
+  <td class="ctr"><span class="na">无法建组</span></td>
+  <td class="ctr"><b>2.48 s</b>（87.5 GB/s）</td>
+  <td class="ctr"><span class="spd">0→1 解锁</span></td>
+</tr>
+</tbody></table></div>
+<div class="tbl-note">注：全表均通过逐字节一致性校验。昇腾 950PR 为 64 卡真实 GRPO 对比（单步 RL 由 173.2 s 压至 99.6 s / MXFP8 90.6 s，在线 MXFP8 另省 Rollout 显存 32%–35%）；H20 → 950PR 实测达 87.5% 线速，并验证单训练源可同会话同时服务 H20 + 950PR 混合推理池。</div>
+
+<h4>硬件平台 × 量化方案与模型族支持矩阵</h4>
+<div class="cmp-wrap"><table class="cmp compact">
+<thead><tr>
+  <th class="nowrap" style="width:27%">量化方案</th>
+  <th class="nowrap" style="width:15%">MoE 后端</th>
+  <th class="ctr" style="width:9%">H200</th>
+  <th class="ctr" style="width:9%">H20</th>
+  <th class="ctr" style="width:10%">B300 RoCE</th>
+  <th class="ctr" style="width:10%">B300 EFA</th>
+  <th class="ctr" style="width:10%">PRO5000H</th>
+  <th class="ctr" style="width:10%">昇腾 950PR</th>
+</tr></thead>
+<tbody>
+<tr><td class="nowrap">BF16（<code>unquantized</code>）</td><td class="nowrap">triton / Ascend</td><td class="ctr">✅</td><td class="ctr">✅</td><td class="ctr">✅</td><td class="ctr">✅</td><td class="ctr">✅</td><td class="ctr">✅</td></tr>
+<tr><td class="nowrap">Online FP8（<code>fp8_per_block</code>）</td><td class="nowrap">triton / deepgemm</td><td class="ctr">✅</td><td class="ctr">✅</td><td class="ctr">✅</td><td class="ctr">✅</td><td class="ctr">✅</td><td class="ctr">—</td></tr>
+<tr><td class="nowrap">Experts INT8（<code>experts_int8</code>）</td><td class="nowrap">triton / hpc</td><td class="ctr">✅</td><td class="ctr">✅</td><td class="ctr">✅</td><td class="ctr">✅</td><td class="ctr">✅</td><td class="ctr">—</td></tr>
+<tr><td class="nowrap">Online NVFP4（<code>nvfp4_w4a16</code>）</td><td class="nowrap">hpc</td><td class="ctr">—</td><td class="ctr">—</td><td class="ctr">✅</td><td class="ctr">✅</td><td class="ctr">✅</td><td class="ctr">—</td></tr>
+<tr><td class="nowrap">Online MXFP8（<code>mxfp8</code>）</td><td class="nowrap">Ascend</td><td class="ctr">—</td><td class="ctr">—</td><td class="ctr">—</td><td class="ctr">—</td><td class="ctr">—</td><td class="ctr">✅</td></tr>
+</tbody></table></div>
+
+<div class="tablebox"><table class="compact">
+<thead><tr>
+  <th class="nowrap" style="width:15%">模型族</th>
+  <th style="width:45%">模型特点</th>
+  <th class="ctr" style="width:10%">PD 合部</th>
+  <th class="ctr" style="width:10%">PD 分离</th>
+  <th class="ctr" style="width:10%">MTP</th>
+  <th class="ctr" style="width:10%">VL 多模态</th>
+</tr></thead>
+<tbody>
+<tr><td class="nowrap"><b>HY4 A12B</b></td><td>MoE (512E) · MLA / DSA / SWA · Engram</td><td class="ctr">✅</td><td class="ctr">✅</td><td class="ctr">✅</td><td class="ctr">✅</td></tr>
+<tr><td class="nowrap"><b>HY4 A49B</b></td><td>MoE (256E) · MLA / DSA</td><td class="ctr">✅</td><td class="ctr">✅</td><td class="ctr">✅</td><td class="ctr">✅</td></tr>
+<tr><td class="nowrap"><b>HY4 A5B</b></td><td>MoE (256E) · MLA / DSA</td><td class="ctr">✅</td><td class="ctr">✅</td><td class="ctr">✅</td><td class="ctr">✅</td></tr>
+<tr><td class="nowrap"><b>HY4 Next2</b></td><td>MoE (512E) · MLA / CLA / SWA · Engram</td><td class="ctr">✅</td><td class="ctr">✅</td><td class="ctr">✅</td><td class="ctr">✅</td></tr>
+<tr><td class="nowrap"><b>HY4 Loop</b></td><td>Loop 跨层共享 · MoE (512E) · MLA / DSA / SWA · Engram</td><td class="ctr">✅</td><td class="ctr">✅</td><td class="ctr">✅</td><td class="ctr">✅</td></tr>
+</tbody></table></div>
+<div class="tbl-note">注：✅ 已完成逐字节一致性验证；— 硬件架构不适用或无对应配置。同时兼容 DP / TP / PP / EP / PCP 任意并行组合与独立评估池。</div>
+</section>
+
+<!-- ==================== 六、总结与适用边界 ==================== -->
+<section class="sec" id="s6">
+<h2>六、总结与适用边界</h2>
+<p><code>hy-checkpoint-engine</code> 与 <code>hy-xfer</code> 将大规模 RL 后训练中的权重同步从「全局集合广播 + 接收端二次搬运」重构为「静态计划编译 + 动态 P2P 单边 RDMA 直读」：初始化一次编定并强校验两端布局与对端预算，运行时收敛为轻量租约调度与本地网卡亲和条带，在无中转缓冲、无全局通信组、配方仅改一行接入的前提下，实现了跨多硬件平台（H200 / B300 / PRO5000H / 昇腾 950PR）<b>5–14×</b> 提速、四级故障隔离，并依托 <code>hy-xfer</code> 跨网卡任意 P2P 能力原生解锁 <b>GPU 训练 + NPU 推理</b> 异构 RL。</p>
+<p>方案的适用边界同样清晰：要求两端张量布局在搬运前可描述、可校验，不适用于内存排布在每一步动态生成的场景。而在满足前置可描述性的集群高频搬运任务中——除 RL 权重同步外，包括跨并行度检查点分发、参数服务与 KV Cache 迁移——同一套「声明式布局 + 节点级传输」架构均可直接复用。</p>
+</section>
+
+<footer>
+  <div>hy-checkpoint-engine &amp; hy-xfer 技术文档</div>
+</footer>
+</main>
+</body>
+</html>
