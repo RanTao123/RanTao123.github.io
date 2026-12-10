@@ -3,51 +3,125 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <title>R2VA Leo 2.0 视频推理优化：从 H20 批尾等待到 PRO 5000 单机 8 卡 · taoran</title>
-  <meta name="description" content="两组 Leo 2.0 视频生成实验。H20 将同批 28 条 rollout 从 518.9 秒缩至 419.7 秒；PRO 5000 沿编码、去噪和解码逐段压低显存峰值，在单机 8 卡上跑通 15 秒视频。">
+  <meta name="description" content="17 项 Leo 2.0 视频推理优化的前后代码与实测结果。H20 的 28 条请求从 518.9 秒降到 419.7 秒，PRO 5000 单机 8 卡跑通 15 秒视频。">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <a class="skip" href="#pipeline">跳到正文</a>
 <header class="sitebar"><div class="wrap"><a class="brand" href="/">taoran · 技术笔记</a><a href="/#articles">← 文章列表</a></div></header>
 <main class="wrap"><article>
+
 <header class="hero">
   <p class="topic">工程实践　/　R2VA · Leo 2.0</p>
-  <h1>视频推理优化：从 H20 的批尾等待，到 PRO 5000 的单机 8 卡</h1>
-  <p class="lead">我在两套机器上优化了同一条视频生成链路。H20 上，一条视频去噪结束后，7 张卡会等剩下 1 张卡解码；一个实例交完全部视频时，整批又得等最慢的实例。PRO 5000 上，第一件事更直接：单机 8 卡一跑到 9 图或 15 秒长视频，就会用尽显存。</p>
-  <p>H20 的目标是让整批请求更早交付，固定 28 条的 rollout 从 <strong>518.9 秒缩至 419.7 秒</strong>。PRO 5000 的目标是保留 BF16 去噪主干，把一个长视频实例从两台机器收进一台；固定 48 卡处理 100 条常规 15 秒视频时，吞吐从 <strong>48.7 升到 78.1 条/小时</strong>。下文的「15 秒视频」指成片时长，表中的耗时指机器实际运行时间。</p>
-  <p class="byline">taoran　·　<time datetime="2026-12-10">2026.12.10</time>　·　根据本人两组推理优化实验记录整理</p>
+  <h1>Leo 2.0 视频推理优化：从 H20 批尾等待到 PRO 5000 单机 8 卡</h1>
+  <p class="lead">H20 上，8 张卡一起完成 DiT 去噪，随后只有 1 张卡解码视频。把 VAE 解码分给 8 卡，再调整输入预取和请求调度，同一批 28 条请求从 <strong>518.9 秒降到 419.7 秒</strong>。</p>
+  <p>PRO 5000 上，9 张参考图会撑满视觉编码器的显存，长视频还会在 MoE 和输出层产生峰值。逐层分块后，单机 8 卡能完成 15 秒视频推理。配合稀疏注意力内核，固定 48 卡处理 100 条常规 15 秒请求，吞吐从 <strong>48.7 升至 78.1 条/小时</strong>。</p>
+  <p class="byline">taoran　·　<time datetime="2026-12-10">2026.12.10</time>　·　更新于 <time datetime="2026-12-11">2026.12.11</time></p>
 </header>
-<nav class="toc" aria-label="文章目录"><a href="#pipeline">并行解码与流水线</a><a href="#scheduling">批尾等待</a><a href="#memory">显存排障</a><a href="#kernel">稀疏内核</a><a href="#checks">配置与验证</a></nav>
-<section id="pipeline">
-  <h2>H20 上的 8 张卡，怎样一起跑完一条视频？</h2>
-  <p>一个视频生成实例占 8 张卡。它先准备参考图、视频和音频，再用 DiT 分步去噪，最后用 3D VAE 把 latent 解码为像素，编码成 MP4。最初的测量里，一条请求平均有约 20.6 秒耗在准备和解码上。尤其是解码阶段，rank 0 独自跑 VAE，另外 7 张卡已经做完去噪，却得等它写完这条视频。</p>
-  <h3>把上一条的写盘和下一条的准备，挪到去噪期间</h3>
-  <p>我先把有先后依赖的 GPU 工作留在原来的位置。第 A 条还在去噪时，CPU 就替第 B 条读取、解码参考媒体；A 的 VAE 解码和像素回传完成后，GPU 可以接手 B，后台线程继续把 A 编码、写盘。<code>async_decode</code> 异步的是最后这段 CPU 工作，GPU 上的 VAE 仍要跑完才能释放这条请求占用的卡。后台最多积压两条待写结果，避免队列吃光主机内存。</p>
-  <ul>
-    <li><strong>少等输入。</strong>预取使每条平均少等 1.15 秒；重样本原来在准备阶段要等 2.10 秒，预取后剩 0.01 秒。后台输出又把约 0.8–0.9 秒编码写盘移出了占卡区间。</li>
-    <li><strong>少搬像素。</strong>每 16 帧在 GPU 上转换为 <code>uint8</code> 后再传回 CPU。测例中回传量减半至 202 MB，每条省约 1 秒，并与原后处理逐像素一致。</li>
-    <li><strong>同一参考视频只编码一次。</strong>同一 prompt 的多条 GRPO 轨迹可以共用参考视频的确定性 VAE latent 和 ViT 抽帧。用 CPU 上的 LRU 缓存这两项，命中一次可省 1.5–2.5 秒 GPU 编码和 3–4 秒 CPU 解帧。需要随机采样的输入仍各自计算。</li>
-    <li><strong>只传给真正要用的卡。</strong>文本编码器未分片且 CP 至少为 2 时，只有 rank 1 需要 rank 0 准备的 ViT 像素。改为点对点传像素，其余卡只收轻量元数据，实测该通信阶段均值从 0.85 秒降至 0.49 秒。启用文本编码器 FSDP 后多卡都参与编码，走另一条路径。</li>
-  </ul>
-  <h3>VAE 从哪里切开，视频边界才不会出现接缝？</h3>
-  <p>直接把 latent 沿宽度均分，每卡独立解码，会遇到两个问题。中间的全局注意力需要看到完整宽度，边界处的卷积需要相邻卡上的像素。我让 rank 0 先在完整宽度上算完包含全局注意力的部分，再沿宽度把特征分给 8 张卡。后半段约占 98.1% 的运算量；每次做宽度为 3 的卷积前，相邻卡互换一列边界特征（halo），所以边缘位置也能取得卷积所需的三个输入。最后再合并各卡的像素。</p>
-  <p>同一套 8×H20、关闭 VAE offload 的对照中，解码 73 帧从单卡 <strong>11.81 秒降到 1.93 秒，VAE 阶段提速 6.12 倍</strong>。同为 8 卡，上游空间切分实现用 2.65 秒；在 361 帧测例中，单卡用 57.74 秒，上游 8 卡用 13.18 秒，本次 8 卡实现用 9.27 秒。时间分块也能换取显存：73 帧测例从每批 3 帧改成 1 帧，峰值由 7.65 降至 5.54 GiB，耗时由 1.93 升至 2.16 秒。</p>
+<nav class="toc" aria-label="文章目录"><a href="#pipeline">输入与解码</a><a href="#scheduling">请求调度</a><a href="#memory">显存分块</a><a href="#kernel">稀疏内核与部署</a><a href="#runtime">通信与兼容</a><a href="#checks">配置与精度</a></nav>
+<p class="reading-note">各项代码对照根据实现与实验配置简化，省略初始化、完整参数和错误处理。文中“15 秒视频”指成片时长，推理耗时另列。</p>
+<section id="pipeline"><h2>H20 上的输入准备与视频解码</h2><p>一个视频请求要经历媒体读取、参考编码、DiT 去噪、VAE 解码和成片发布。以下用 A、B 表示同一组卡先后处理的两条请求。</p>
+<h3 class="point" id="opt-01"><span class="point-num">01</span> 异步预取下一条请求的输入</h3>
+<p>GPU 为 A 去噪时，CPU 可以读取 B 的参考媒体、解码并准备输入。如果等 B 获得 GPU 才开始读取，这段 CPU 时间会直接变成 GPU 的空档。</p>
+<p>调度器提前给出候选请求，后台线程执行 <code>prefetch_video_cpu</code>。B 真正启动时直接取预取结果，只需等尚未完成的部分。实测每条请求平均节省约 1.15 秒，一个重样本启动时等待输入的时间从 2.10 秒降到 0.01 秒。</p>
+<details class="code-diff" open><summary>B 在什么时候读输入 · 代码对照</summary><div class="code-pair"><div><h4>原来</h4><pre><code>denoise(A)
+cpu_B = prefetch_video_cpu(B)
+start_video(B, prefetched=cpu_B)</code></pre></div><div><h4>改后</h4><pre><code>future_B = io_pool.submit(prefetch_video_cpu, B)
+denoise(A)  # CPU 同时准备 B
+start_video(B, prefetched=future_B.result())</code></pre></div></div></details>
+<h3 class="point" id="opt-02"><span class="point-num">02</span> 把 MP4 编码与发布移到后台</h3>
+<p>VAE 输出像素后，还需要在 CPU 上编码 MP4 并发布。同步实现会让 GPU 一直等到视频发布结束，才接到下一条请求。</p>
+<p>GPU 解码和像素传回 CPU 后，后台线程接手 MP4 编码和写盘，GPU 即可开始 B。最多保留两条待交付结果，限制积压像素占用的主机内存。调度循环轮询完成的发布任务，再交付 A 的结果。该改动把每条约 0.8–0.9 秒的 CPU 收尾移出了 GPU 等待路径。</p>
+<details class="code-diff"><summary>GPU 何时可以开始 B · 代码对照</summary><div class="code-pair"><div><h4>原来</h4><pre><code>frames_A = decode_latents(A)  # GPU 解码并传回 CPU
+result_A = encode_and_publish_mp4(frames_A)
+start_video(B)</code></pre></div><div><h4>改后</h4><pre><code>frames_A = decode_latents(A)
+job_A = pool.submit(encode_and_publish_mp4, frames_A)
+start_video(B)
+# 调度循环检查 job_A，完成后交付 A</code></pre></div></div></details>
+<h3 class="point" id="opt-03"><span class="point-num">03</span> 在 GPU 上把浮点像素转成 uint8</h3>
+<p>VAE 输出浮点像素，MP4 编码器需要 8 位像素。原路径把半精度像素传回 CPU，再生成一份 FP32 数组，最后才转换成 uint8。</p>
+<p>改后沿时间维每次处理最多 16 帧，在 GPU 完成像素归一化、舍入和 uint8 转换，再传回 CPU。测试视频的数据传输量从约 404 MB 降到 202 MB，也省去了约 808 MB 的 CPU 浮点数组，每条视频约节省 1 秒。</p>
+<details class="code-diff"><summary>数据以什么类型传回 CPU · 代码对照</summary><div class="code-pair"><div><h4>原来</h4><pre><code># postprocess_video 在 CPU 端产出浮点数组
+frames = processor.postprocess_video(pixels, output_type=&quot;np&quot;)
+frames = (frames * 255).round().astype(np.uint8)</code></pre></div><div><h4>改后</h4><pre><code>for chunk in pixels.split(16, dim=2):  # (B, C, T, H, W)
+    x = chunk[0].permute(1, 2, 3, 0)  # (T, H, W, C)
+    x = (x / 2 + 0.5).clamp(0, 1)
+    frames = (x.float() * 255).round().to(torch.uint8)
+    cpu_chunks.append(frames.cpu())</code></pre></div></div></details>
+<h3 class="point" id="opt-04"><span class="point-num">04</span> 复用相同参考媒体的编码结果</h3>
+<p>同一提示生成多个候选时，参考视频可能完全相同。重复读取、解码和编码这些参考数据，会占用 CPU 与 GPU，生成候选本身的随机噪声仍须分别采样。</p>
+<p>在 CPU 上用 LRU 缓存保存可复用的 VAE 结果和 ViT 输入。VAE 的键包含文件标识、抽帧位置与分辨率桶，ViT 输入按自身的预处理参数建键。仅缓存确定性计算，例如取潜分布的 <code>mode()</code>。需要重新随机采样的分支独立执行。重复参考命中时，可少做约 1.5–2.5 秒的 GPU 编码和 3–4 秒的 CPU 解码，两段耗时可与其他工作重叠。</p>
+<details class="code-diff"><summary>相同参考视频再次出现时 · 代码对照</summary><div class="code-pair"><div><h4>原来</h4><pre><code>frames = decode_reference(ref, frame_ids, bucket)
+dist = vae.encode(frames).latent_dist
+latent = normalize(dist.mode())</code></pre></div><div><h4>改后</h4><pre><code>key = (file_stat, frame_ids, bucket)
+latent = cache.get(key)
+if latent is None:
+    frames = decode_reference(ref, frame_ids, bucket)
+    latent = normalize(vae.encode(frames).latent_dist.mode())
+    cache.put(key, latent.cpu())</code></pre></div></div></details>
+<h3 class="point" id="opt-05"><span class="point-num">05</span> ViT 像素只发给执行视觉编码的 rank</h3>
+<p>文本编码器未分片、上下文并行（CP）至少使用两张卡时，组内 0 号进程准备输入，1 号进程执行视觉编码。原先整组广播完整提示，其余卡也要接收用不到的 ViT 像素。</p>
+<p>拆出 ViT 输入后，提示的公共部分仍发给全组。像素只在 0、1 号进程之间传输，这段通信的平均耗时从 0.85 秒降到 0.49 秒。开启编码器 FSDP 后，各卡都参与编码，走全组路径。</p>
+<details class="code-diff"><summary>哪些 rank 接收大张量 · 代码对照</summary><div class="code-pair"><div><h4>原来</h4><pre><code># 完整提示中含有公共字段、ViT 像素
+broadcast(rendered_prompt, group=cp_group)
+if cp_rank == 1:
+    encode_vision(rendered_prompt)</code></pre></div><div><h4>改后</h4><pre><code>broadcast(prompt.without_vit_inputs(), group=cp_group)
+if cp_rank in (0, 1):
+    broadcast(vit_inputs, group=vit_transfer_group)
+if cp_rank == 1:
+    encode_vision(vit_inputs)</code></pre></div></div></details>
+<h3 class="point" id="opt-06"><span class="point-num">06</span> VAE 沿宽度分给 8 卡，每次解码最多 3 个 latent 帧</h3>
+<p>空间上，CP 组内的主卡先在完整特征图上跑含全局注意力的前段，再把宽度切成 8 份。8 张卡各自完成上采样和输出卷积，这部分约占解码计算量的 98.1%。宽度为 3 的卷积要读取左右相邻列，因此相邻卡在卷积前各交换一列边界特征，最后把像素按原宽度拼回。</p>
+<p>时间上，因果解码器单独处理首个 latent 帧，之后每次最多处理 3 个，并保留上一块的因果缓存。主卡先拼齐前段所有时间块，再一次分发宽度条带。各卡算完自己的整段像素后，只需汇集一次。</p>
+<p>同一条 73 帧视频，单卡解码需要 11.81 秒。固定 8 卡空间切分后，每次处理 1 个或 3 个 latent 帧，解码分别需要 2.16 秒和 1.93 秒，峰值显存分别为 5.54 GiB 和 7.65 GiB。</p>
+<details class="code-diff"><summary>空间切分与时间分块 · 代码对照</summary><div class="code-pair"><div><h4>原来</h4><pre><code>for frame in latent_frames:
+    h = decoder_prefix(frame, cache)  # 全宽
+    pixels = decoder_tail(h, cache)   # 单卡
+    append(pixels)</code></pre></div><div><h4>改后</h4><pre><code># 主卡计算完整宽度的前段，按时间拼回
+mid = None
+if rank == 0:
+    mid = cat_time([prefix(c, mid_cache) for c in chunks])
+tile = scatter_width(mid)  # 各卡领取自己的宽度条带
+parts = []
+for c in split_time(tile, first=1, rest=3):
+    parts.append(to_uint8(tail_with_halo(c, tail_cache)))
+pixels = gather_width(cat_time(parts))  # 汇集到主卡</code></pre></div></div></details>
 </section>
+<section id="scheduling"><h2>H20 上的请求调度与并行组</h2><p>当多个实例一起生成一批视频时，整批结束时间取决于最后完成的那个实例。除了单条请求的耗时，请求分给谁、哪些卡必须一起通信，也会决定尾部等待。</p>
+<h3 class="point" id="opt-07"><span class="point-num">07</span> 按预计耗时优先派发长请求，选实例时考虑缓存</h3>
+<p>按到达顺序派单时，一条长请求可能到最后才启动。调度器估算每条请求的代价，把参考图数量、参考视频时长以及生成步数和分辨率计入估算，优先取出预计耗时最长的请求（LPT），再选预计剩余负载较低的实例。实际完成耗时用于更新估计。</p>
+<p>若某实例最近接过使用相同参考视频的请求，就把它的预计负载减去 8 秒再做比较，增加命中本地缓存的机会。每个实例可提前排队的请求也从 3 条降到 1 条，让更多请求留在全局队列。固定相同的 28 条请求、流水线和 VAE 配置，FIFO 换成这组调度策略后，DiT 阶段总耗时与五个实例平均忙时的差额从 75.9 秒降到 21.1 秒。</p>
+<details class="code-diff"><summary>下一条请求交给谁 · 代码对照</summary><div class="code-pair"><div><h4>原来</h4><pre><code>req = waiting.pop(0)
+worker = next_available_instance()
+enqueue(worker, req)  # 本地可提前排 3 条</code></pre></div><div><h4>改后</h4><pre><code>req = max(waiting, key=estimated_cost)
+eligible = [w for w in workers if w.queued &lt; 1]
+def projected(w):
+    recent = w.recently_assigned(req.video_key)
+    return w.estimated_load - (8 if recent else 0)
+enqueue(min(eligible, key=projected), req)</code></pre></div></div></details>
+<h3 class="point" id="opt-08"><span class="point-num">08</span> 混长请求使用一个 CP8 槽，减少专家通信等待</h3>
+<p>8 张卡既可以用一个 CP8 槽处理一条请求，也可以分成两个 CP4 槽，各跑一条。双槽仍共用一个 8 卡专家并行组（EP8）。长短请求同时运行时，短请求的 4 张卡先到 MoE 层，也得等长请求的 4 张卡就绪，才能一起做专家分发的 all-to-all。</p>
+<p>固定测试负载下，EP8/CP4 的整轮生成耗时 773.4 秒，EP8/CP8 为 640.5 秒。短请求的去噪耗时也分别为 142 秒和 34.4 秒。这批混合时长请求据此采用 EP8/CP8。在 PRO 5000 的另一组实验中，两条等长请求配对、显存有余量时，CP4 双槽的吞吐反而比 CP8 高 2.5%–4.4%。</p>
+<details class="code-diff"><summary>两个 CP4 槽和一个 CP8 槽 · 代码对照</summary><div class="code-pair"><div><h4>原来</h4><pre><code># 对照配置，8 卡
+ep_size = 8
+cp_size = 4
+# 两个请求各占 4 卡，共用 8 卡 EP 通信组</code></pre></div><div><h4>改后</h4><pre><code># 该工作负载采用的配置，8 卡
+ep_size = 8
+cp_size = 8
+# 一个请求占 8 卡，CP 与 EP 覆盖同一组卡</code></pre></div></div></details>
 
-<section id="scheduling">
-  <h2>单条解码快了，为什么整批还得等？</h2>
-  <p>这组对照固定了同一批 28 条请求。集群共 80 张 H20，其中 40 张用于 DiT，分成 5 个 8 卡实例。第一轮改完流水线和 VAE 后，每条去噪的平均时间几乎没动，整批 rollout 却少了 47.7 秒。此时还有一个反常现象：5 个实例的平均忙碌时间下降了，批尾空等反而比以前多。</p>
-  <div class="table-scroll"><table>
+<div class="measurements"><h3>整批耗时与实例等待</h3>
+<p>同一批 28 条请求使用 80 张 H20，其中 40 张用于 DiT，组成 5 个 8 卡实例。下表的整批 rollout 从请求进入到整批交付计时，DiT 吞吐则用 28 条除以 DiT 阶段的用时。</p>
+<div class="table-scroll"><table>
   <caption>同一批 28 条请求。三个阶段使用相同规模集群，吞吐仅按 DiT 阶段计。</caption>
-  <thead><tr><th scope="col">阶段</th><th scope="col">整批 rollout</th><th scope="col">DiT 阶段</th><th scope="col">DiT 吞吐<br>（条/分）</th><th scope="col">尾部空等</th><th scope="col">实例利用率</th></tr></thead>
+  <thead><tr><th scope="col">阶段</th><th scope="col">整批 rollout</th><th scope="col">DiT 阶段</th><th scope="col">DiT 吞吐<br>（条/分）</th><th scope="col">等待差额</th><th scope="col">实例利用率</th></tr></thead>
   <tbody>
   <tr><th scope="row">串行执行、先到先跑</th><td>518.9 s</td><td>475.2 s</td><td>3.54</td><td>50.2 s</td><td>89.4%</td></tr>
   <tr><th scope="row">流水线与并行 VAE，先到先跑</th><td>471.2 s</td><td>430.4 s</td><td>3.90</td><td>75.9 s</td><td>82.4%</td></tr>
   <tr><th scope="row">在上一步加入 LPT 与缓存亲和调度</th><td><strong>419.7 s</strong></td><td>374.0 s</td><td><strong>4.49</strong></td><td><strong>21.1 s</strong></td><td><strong>94.4%</strong></td></tr>
-  </tbody></table></div>
-<figure class="busy-figure" aria-labelledby="leo-busy-caption">
-  <figcaption id="leo-busy-caption">同一批 28 条视频，五个 DiT 实例各有多少时间在工作？</figcaption>
-  <p>三行共用 475.2 秒的标尺。每行前段表示五个实例的平均忙时，后段是该批 DiT 墙钟减去平均忙时的差额。条形展示耗时构成，各实例的实际等待可能分散在执行期间。</p>
+  </tbody></table></div><figure class="busy-figure" aria-labelledby="leo-busy-caption">
+  <figcaption id="leo-busy-caption">五个 DiT 实例的平均忙时与等待差额</figcaption>
+  <p>绿色代表平均忙时，斜线代表等待差额。三行共用 475.2 秒的标尺。每行前段表示五个实例的平均忙时，后段是该批 DiT 墙钟减去平均忙时的差额。条形展示耗时构成，各实例的实际等待可能分散在执行期间。</p>
   <div class="bar-row">
     <span class="bar-name">串行基线 · FIFO</span>
     <span class="bar-track" aria-hidden="true">
@@ -70,30 +144,105 @@
     <span class="bar-value">平均忙时 352.9 秒 + 等待差额 21.1 秒 = 374.0 秒</span>
   </div>
 </figure>
-  <p>按实例平均忙时除以 DiT 阶段墙钟计算，利用率从第二组的 82.4% 升至第三组的 94.4%。这两组的平均忙时只差 1.6 秒，收益主要来自把请求分得更均匀。</p>
-  <h3>先发耗时长的请求，再决定交给哪一组卡</h3>
-  <p>调度器根据参考图数量、参考视频时长、步数和分辨率预估耗时，再用已完成请求的实际耗时更新估计。全局队列优先发预计最耗时的请求（LPT），让短请求填在批尾。实例按剩余工作量选；如果两边负载只差 8 秒以内，会优先选缓存里已有同一参考视频的实例。每个实例最多只预排 1 条，既给输入预取留出时间，又让全局调度器有机会改变后续分配。</p>
-  <p><strong>最终，整批 rollout 墙钟从 518.9 秒降至 419.7 秒，缩短 19.1%。</strong>DiT 阶段吞吐从 3.54 升至 4.49 条/分，提升约 27%。这两个数都来自同一批 28 条请求，计时范围不同。</p>
-  <h3>为什么把 8 卡拆成两个槽位，混长反而变慢？</h3>
-  <p>在另一组并行度实验里，我保留专家并行 <code>EP=8</code>，把上下文并行从 <code>CP=8</code> 缩成 <code>CP=4</code>，这样能同时放进一长一短两条请求。但到了 MoE 层，专家分发的 all-to-all 仍要 8 卡一起参加。短请求的 4 张卡先到，只能等另外 4 张卡把长序列算到同一处。该组混长测试中，短请求去噪从 34.4 秒升到 142.0 秒，整批生成从 640.5 秒变为 773.4 秒。因此我在这类负载下保留 <code>EP=8、CP=8</code>。等长配对时，两槽抵达同步点的时间更接近，后文给出了 PRO 5000 的配对结果。</p>
-  <p>接入 partial rollout 和流式派发后，前面的任务可以继续补入 DiT 队列，后台预取也更容易命中；等训练和采样之间的空档缩短，DiT 才更容易成为整条链路的瓶颈。上表只比较流水线、并行解码和调度三个阶段，没有给 partial rollout 单列收益。</p>
+<p>加入调度优化后，实例平均忙时只减少了 1.6 秒（354.5 → 352.9 秒），平均等待差额减少了 54.8 秒（75.9 → 21.1 秒）。这轮的收益主要来自减少实例空等。三组的单条平均去噪时间都在 56 秒左右。</p>
+<p>流式派发配合 partial rollout 时，后续请求可以继续进入 DiT 队列，CPU 也更容易提前取到下一条输入。上表的三组对照只计流水线、VAE 和调度的改动。</p></div>
 </section>
 <section id="memory">
-  <h2>PRO 5000 上，先找出第一次 OOM 的位置</h2>
-  <p>单卡可用显存是 71.12 GiB。最初，一台 8 卡机器能生成 8 秒视频，加上 9 张参考图或把视频拉长到 15 秒，就会 OOM。我要保住 DiT 的 BF16 路径，因此先沿着「编码参考条件 → MoE 去噪 → 输出层」逐段查峰值。解决前一处之后，长样本才能跑到下一处，暴露下一个瓶颈。</p>
-  <ol>
-    <li><strong>编码器占了多少常驻显存？</strong>用 FSDP2 把文本与视觉编码器的权重分布到 8 张卡上，单卡观测到的编码器权重占用从 18.5 GiB 降到 1.95 GiB。编码结束后还可以把这 1.95 GiB 移到 CPU 内存，去噪期间再腾出空间，一条请求往返多花约 0.4 秒。</li>
-    <li><strong>为什么分片后多图仍可能 OOM？</strong>9 张图一起进入 ViT，会产生约 10 GiB 的临时激活。权重分片无法消掉这次前向的激活。我按完整帧的边界分批送入 ViT，再沿原顺序拼回特征。这条视觉路径没有跨帧注意力，分块与原实现的单测差值为 0。至此，9 图样本能走完编码，但仍在去噪失败。</li>
-    <li><strong>MoE 的两个峰值得分别处理。</strong>外层在同一个专家并行组内同步切 token，逐块做分发，并同步切分 token 类型等元数据；内层再把每个专家收到的 token 分块做 MLP，第二次矩阵乘的结果直接写回当前切片。这样既压低分发暂存，也缩小专家的中间激活。实验用 24,576 个 token 作分块上限后，11 秒·9 图和 15 秒·361 帧都首次在单机 8 卡跑完。开启专家容量约束时，保留原有执行路径。</li>
-    <li><strong>输出层也可能比去噪主干更占显存。</strong>这里的「BF16」指 DiT 主干未用 FP8 量化，末端 <code>FinalLayer</code> 仍用 FP32。对归一化、调制和线性投影按序列分块后，15 秒样本上，该层临时峰值从增加 10.00 GiB 降到增加 1.03 GiB。整条推理的最高点还受其他层限制，单独看常规 15 秒样本，在其余深化配置相同的条件下，打开输出层分块让全流程峰值从 64.27 降到 58.48 GiB。</li>
-  </ol>
-  <p>以常规 15 秒样本为例，以换用新内核后的 G3 配置为起点，进一步打开编码器 offload，收紧 MoE 与 VAE 分块，再启用输出层分块，单卡峰值分配从 66.61 GiB 降至 58.48 GiB，耗时从 276.7 秒变为 278.6 秒。最重的 15 秒样本带 5 张图、1 段参考视频和 1 段音频，实测峰值分配 60.92 GiB、耗时 383.4 秒。两组深化配置的分配器保留显存分别约 60.4 和 63.4 GiB；报告中的约 12.6 和 10.2 GiB 余量，按卡的可用上限减去<strong>峰值已分配显存</strong>计算。</p>
+  <h2>PRO 5000 单机 8 卡的显存优化</h2>
+  <p>每卡可用 71.12 GiB。8 秒视频能跑完。11 秒、9 张参考图的请求先在 ViT 溢出，解决后又在 MoE 溢出。15 秒长视频有 361 帧，同样会触发去噪阶段的峰值。</p>
+
+  <h3 class="point" id="opt-09"><span class="point-num">09</span> 把文本和视觉编码器权重分到 8 张卡</h3>
+  <p>Qwen3.5-9B 和视觉编码器原先集中在一张卡上。改用 FSDP2，编码器沿当前实例的 8 卡 CP 网格分片，每层前向完成后重新分片。编码结束到去噪完成之间用不到编码器，还可以把各卡的权重分片移到 CPU 内存。</p>
+  <details class="code-diff"><summary>对比编码器的创建和卸载</summary><div class="code-pair">
+    <div><h4>原来</h4><pre><code>if is_cp_leader:
+    encoder = build_text_encoder()</code></pre></div>
+    <div><h4>改后</h4><pre><code># 8 个 rank 参与，mesh 来自本实例 CP 组
+args.text_encoder_use_fsdp = True
+args.text_encoder_fsdp_reshard_after_forward = True
+encoder = build_text_encoder(fsdp_mesh=mesh)
+if offload_encoders:
+    _move_text_encoder(encoder, cpu)</code></pre></div>
+  </div></details>
+  <p>单卡编码器权重占用由 18.5 GiB 降至 1.95 GiB。再开 CPU offload，去噪期常驻显存由 49.66 降至 47.71 GiB，每条请求往返多花约 0.4 秒。</p>
+
+  <h3 class="point" id="opt-10"><span class="point-num">10</span> ViT 沿整帧分批，压低 9 图输入的激活峰值</h3>
+  <p>9 张参考图的 patch 一起过 ViT，会产生约 10 GiB 的临时激活。该视觉编码器的注意力只在帧内计算，因此可以把各张参考图分开编码。对参考视频，再按 <code>grid_thw</code> 沿整帧边界切块。每块以 24,576 个 patch 为目标，单帧超过该值时仍保留整帧。输出按原顺序拼回。</p>
+  <details class="code-diff"><summary>对比 ViT 的输入范围</summary><div class="code-pair">
+    <div><h4>原来</h4><pre><code># 所有帧的 patch 一次前向
+features = vit(patches, grid_thw)</code></pre></div>
+    <div><h4>改后</h4><pre><code>parts = []
+# 每块只含一条参考输入内的完整帧
+for start, end, frame_grid in frame_groups:
+    parts.append(vit(patches[start:end], grid_thw=frame_grid))
+features = torch.cat(parts, dim=0)</code></pre></div>
+  </div></details>
+  <p>9 图请求通过 ViT 阶段，分块输出与原实现的单测最大差值为 0。此时同一请求仍会在 MoE 去噪阶段溢出。</p>
+
+  <h3 class="point" id="opt-11"><span class="point-num">11</span> MoE 在分发前和专家内部各切一次 token</h3>
+  <p>外层 <code>MoELayer</code> 的分发缓冲和内层 <code>GroupedMLP</code> 的中间张量都会随 token 数增长，长视频会出现 7–10 GiB 激活峰值。外层按序列切块，EP 组内各卡按相同轮次分发，并同步切分 <code>PackedSeqParams</code> 等元数据。内层再把单个专家收到的 token 分块，第二次矩阵乘直接写回这块输入占用的缓冲区。</p>
+  <details class="code-diff"><summary>对比专家前馈层的临时张量</summary><div class="code-pair">
+    <div><h4>原来</h4><pre><code># x_e 是某个专家收到的全部 token
+fc1 = torch.mm(x_e, w1_e)
+inter = activation_func_with_probs(fc1, probs_e)
+fc2_output = torch.mm(inter, w2_e)
+return fc2_output</code></pre></div>
+    <div><h4>改后</h4><pre><code># 外层已按块分发。内层按专家切片
+for span in token_ranges:  # 当前专家内切片
+    x_slice = x_e[span]
+    inter = activation_func_with_probs(
+        torch.mm(x_slice, w1_e), probs_e[span])
+    torch.mm(inter, w2_e, out=x_slice)
+return x_e</code></pre></div>
+  </div></details>
+  <p>上限取 24,576 时，11 秒·9 图和 15 秒·361 帧首次在单机 8 卡完成。短样本从 173.0 秒变为 173.3 秒。外层用 <code>max(16384, chunk_tokens)</code> 计算本卡块数，再在 EP 组内取最大块数。短序列所在的 rank 也会参加相同次数的专家通信。</p>
+
+  <h3 class="point" id="opt-12"><span class="point-num">12</span> FP32 输出层按序列分块</h3>
+  <p>DiT 主干使用 BF16，在末端 <code>FinalLayer</code> 中，归一化结果升为 FP32 后做调制，送入线性层前再转回输入精度。整条序列的 FP32 中间张量让该层峰值增加 10.00 GiB。归一化、调制和投影均可按 token 位置计算，这组配置每块最多处理 32,768 个 token。</p>
+  <details class="code-diff"><summary>对比 FP32 输出层的序列长度</summary><div class="code-pair">
+    <div><h4>原来</h4><pre><code># x 的形状为 [batch, sequence, hidden]
+u = norm_final(x).float()
+u = u * scale_plus_one + shift
+y = linear(u.to(x.dtype))</code></pre></div>
+    <div><h4>改后</h4><pre><code>parts = []
+for span in token_ranges:
+    u = norm_final(x[:, span]).float()
+    u.mul_(block_scale_plus_one).add_(block_shift)
+    parts.append(linear(u.to(x.dtype)))
+y = torch.cat(parts, dim=1)</code></pre></div>
+  </div></details>
+  <p>该层临时峰值降至 1.03 GiB。在其余配置相同的常规 15 秒测例中，整条推理的峰值已分配显存从 64.27 降至 58.48 GiB，耗时从 276.8 秒变为 278.6 秒。最重的 15 秒测例（5 图、1 段参考视频、1 段音频）峰值已分配显存为 60.92 GiB，分配器保留约 63.4 GiB。</p>
 </section>
+
 <section id="kernel">
-  <h2>长视频能跑完以后，怎样加速稀疏注意力？</h2>
-  <p>长样本能跑完之后，我在同一台机器上固定样本、并行方式和精度，单独替换块稀疏注意力（BSA）。实验使用的稀疏内核路径在这款 Blackwell GPU 上走 Triton。我把每个计算块从 64 × 64 调到 128 × 128，采用 8 个 warp 和 3 级流水，保留两个半块各自的有效位置掩码。仅满足分块条件的输入使用新核，稠密注意力保留自己的后端。</p>
-  <p>在约 36.5 万 token 的稀疏注意力微基准中，64 × 64 用了 488.8 ms，128 × 64 用了 302.9 ms，128 × 128 进一步降到 273.5 ms，单算子加速 <strong>1.79×</strong>。整条视频还要跑编码、MoE 和 VAE，端到端收益要在相同输入上另测。</p>
-  <div class="table-scroll"><table>
+  <h2>PRO 5000 的稀疏内核与并行部署</h2>
+  <h3 class="point" id="opt-13"><span class="point-num">13</span> 将 Triton 稀疏注意力的计算块调到 128 × 128</h3>
+  <p>在这款 <code>sm_120</code> GPU 上，实验所用的 FA4 稀疏后端不支持该架构，因此稀疏部分走 Triton。原内核每个计算块覆盖 64 个查询位置和 64 个键位置。新核在 CUDA 上关闭梯度的推理阶段启用，将计算块增至 128 × 128，使用 8 个 warp 和 3 级流水，并对两个半块分别检查有效位置，保留原有的稀疏连接。稠密任务继续由独立后端计算。</p>
+  <details class="code-diff"><summary>对比稀疏内核的启动参数</summary><div class="code-pair">
+    <div><h4>原来</h4><pre><code>tile_q, tile_k = 64, 64
+num_warps = 4</code></pre></div>
+    <div><h4>改后</h4><pre><code>aligned = Tq % 128 == 0 and Tkv % 128 == 0
+if sm_major &gt;= 10 and aligned and ratio &gt;= 2 and ratio % 2 == 0:
+    tile_q, tile_k = 128, 128
+    num_warps, num_stages = 8, 3
+# 不满足时沿用原稀疏内核</code></pre></div>
+  </div></details>
+  <p>约 36.5 万 token 的单算子微基准从 488.8 ms 降到 273.5 ms，提速 1.79 倍。固定单机 8 卡做端到端对照，8 秒、11 秒·9 图、15 秒三个样本分别加速 1.30、1.52、1.39 倍。进一步尝试 TMA 加载和算子融合后，整条请求只再缩短 0.46%–1.12%，并引入了对特定 Triton 接口的依赖，最终保留标准 128 × 128 内核。</p>
+
+  <h3 class="point" id="opt-14"><span class="point-num">14</span> 让一个实例留在单机，将跨机 EP16 缩为机内 EP8</h3>
+  <p>原部署用两台 8 卡机器承载一个长视频实例，MoE 专家交换跨机器。显存峰值降低后，8 卡就能放下同一个长视频，专家通信也留在一台机器内。固定 48 张卡，同时可运行的实例从 3 个增至 6 个。</p>
+  <details class="code-diff"><summary>对比同一批 48 张卡上的实例布局</summary><div class="code-pair">
+    <div><h4>原来</h4><pre><code># 每实例 2 台 × 8 卡
+expert_model_parallel_size: 16
+# 48 张卡可放 3 个实例</code></pre></div>
+    <div><h4>改后</h4><pre><code># 每实例 1 台 × 8 卡
+expert_model_parallel_size: 8
+context_parallel_size: 8
+# 48 张卡可放 6 个实例</code></pre></div>
+  </div></details>
+  <p>常规 15 秒负载下，仅缩小实例规模，同卡数吞吐增加约 15%。叠加新稀疏内核后，48 张卡处理 100 条常规 15 秒视频从 123.2 分钟缩至 76.9 分钟，吞吐从 48.7 升到 78.1 条/小时（+60.3%）。同样 48 张卡处理 100 条最重的 15 秒音视频请求，整批从 177.0 分钟缩至 106.9 分钟。</p>
+
+<div class="measurements"><h3>单机 8 卡逐项消融</h3>
+<div class="table-scroll"><table>
     <caption>同一台 8 卡 PRO 5000，单条请求端到端耗时（秒）</caption>
     <thead><tr><th scope="col">配置</th><th scope="col">8 秒视频</th><th scope="col">11 秒·9 图</th><th scope="col">15 秒·361 帧</th></tr></thead>
     <tbody>
@@ -103,30 +252,52 @@
       <tr><th scope="row">G3　再换 128 × 128 稀疏内核</th><td>133.3</td><td>305.8</td><td>276.7</td></tr>
     </tbody>
   </table></div>
-  <p>因此，在显存已经够用的 G2 上，换核贡献了 <strong>1.30×、1.52×、1.39×</strong> 的单条加速。后续我也试过基于 TMA 的加载和额外算子融合，整条请求再缩短约 0.46%–1.12%，同时引入了对特定 Triton 接口的依赖。最终主线保留 128 × 128 的实现。</p>
-  <h3>同样 48 张卡，能跑多少条视频？</h3>
-  <p>原部署每个实例跨两台、占 16 卡，48 卡能放 3 个实例；现在每个实例只占单机 8 卡，能并行放 6 个实例，并省去实例内跨机的专家通信。固定 100 条常规 15 秒请求，旧配置用 123.2 分钟，新配置用 76.9 分钟，吞吐从 <strong>48.7 升到 78.1 条/小时（+60.3%）</strong>。这项整批结果同时包含并行布局和内核两处变化。材料中的单机化对照给出约 15% 的同卡数吞吐增益；在单机上再换内核，常规 15 秒请求加速 1.39 倍，两项合计约 1.60 倍。换成最重的 100 条 15 秒音视频请求，同卡数耗时从 177.0 降到 106.9 分钟，吞吐从 33.9 升到 56.1 条/小时。</p>
+<p>沿 9 图一列看，G1 已能完成 ViT 编码，仍在 MoE 耗尽显存。G2 切分 MoE 后首次跑完，耗时 465.5 秒。G3 在同一输入上换稀疏内核，进一步降至 305.8 秒。</p></div>
 </section>
-<section id="checks">
-<h2>哪些改动可以一起开，结果怎么验？</h2>
-<p>两套优化可以组合，但要检查谁在用哪份数据。比如，只有 rank 1 使用 ViT 像素时，点对点发送才省传输；打开编码器 FSDP 后，整个组都要参与编码。并行度也取决于业务配对方式：混长任务用 CP8，而在显存余量较大的 PRO 5000 配置上，两条等长请求配成一组时，CP4 双槽实测吞吐还能提高 2.5%–4.4%。</p>
-<details><summary>查看两套实验的关键配置</summary>
+<section id="runtime"><h2>通信配置与运行时兼容</h2>
+<h3 class="point" id="opt-15"><span class="point-num">15</span> 为 DiT 和文本引擎分别设置 NCCL 环境</h3>
+<p>这台 PRO 5000 没有 NVLink。DiT 的大张量通信使用机内 GPUDirect RoCE，而文本引擎逐 token 解码会频繁做小规模 all-reduce。让 vLLM 继承 DiT 的共享内存设置后，128 KB all-reduce 用了 86.9 微秒。为两个引擎分别配置通信环境，vLLM 允许使用共享内存，同一测试降到 35.9 微秒。</p>
+<details class="code-diff"><summary>对比两个引擎收到的环境变量</summary><div class="code-pair"><div><h4>原来</h4><pre><code># 复现小包退化的对照配置
+shared = {&quot;NCCL_SHM_DISABLE&quot;: &quot;1&quot;}
+dit_env = shared.copy()
+vllm_env = shared.copy()</code></pre></div><div><h4>改后</h4><pre><code>dit_env = base_env.copy()
+dit_env[&quot;NCCL_SHM_DISABLE&quot;] = &quot;1&quot;
+vllm_env = base_env.copy()
+vllm_env.pop(&quot;NCCL_SHM_DISABLE&quot;, None)</code></pre></div></div></details>
+<h3 class="point" id="opt-16"><span class="point-num">16</span> 按 GPU 架构选择稠密注意力回退路径</h3>
+<p>配置了 CVBSA、但本次前向没有启用稀疏注意力时，原实现直接调用 Hopper 的 FA3。PRO 5000 的计算能力为 12.0，走到这里会报错。新的 CUDA 分支在 Hopper 上保留 FA3，PRO 5000 改用已有的 FA2 实现。稀疏注意力已启用的前向仍走 CVBSA。</p>
+<details class="code-diff"><summary>对比 CVBSA 未启用时的一次 CUDA 前向</summary><div class="code-pair"><div><h4>原来</h4><pre><code># 当前前向未启用 CVBSA
+return flash_attn_v3(q, k, v, ...)</code></pre></div><div><h4>改后</h4><pre><code>if torch.cuda.get_device_capability(q.device)[0] == 9:
+    return flash_attn_v3(q, k, v, ...)
+config.attn_impl = &quot;flash_packed&quot;  # FA2
+try:
+    return original(self, q, k, v, psp)
+finally:
+    config.attn_impl = CVBSA_ATTN_IMPL</code></pre></div></div></details>
+<h3 class="point" id="opt-17"><span class="point-num">17</span> 适配 MiMo 文本引擎的量化标记和视频元数据</h3>
+<p>新版本用 <code>store_dtype</code> 表示专家权重的存储格式，启动检查只认旧标记时会误报。视频侧则需要把已解码帧的时间戳交给新版处理器。两处改动分别兼容新旧量化标记，并把元数据字典转成保留 <code>frames_timestamps</code> 的对象。</p>
+<details class="code-diff"><summary>对比启动检查和视频预处理的返回值</summary><div class="code-pair"><div><h4>原来</h4><pre><code># 启动检查
+ok = getattr(probe, &quot;has_mxfp4_experts&quot;, False)
+
+# 视频预处理
+return resized, metadata</code></pre></div><div><h4>改后</h4><pre><code>ok = (getattr(probe, &quot;has_mxfp4_experts&quot;, False)
+      or getattr(probe, &quot;store_dtype&quot;, None) == &quot;mxfp4&quot;)
+
+return resized, as_mimo_video_metadata(metadata)</code></pre></div></div></details>
+</section>
+<section id="checks"><h2>实测配置与精度验证</h2>
+<details><summary>查看 H20 与 PRO 5000 两套实测配置</summary>
 <h3>H20 多实例、混长输入</h3>
-<p>每个实例使用同一组 8 张卡，<code>expert_model_parallel_size=8</code>、<code>context_parallel_size=8</code>。开启 <code>async_prefetch</code>、<code>async_decode</code> 和 <code>parallel_vae_decode</code>，VAE 时间分块取 3。参考缓存上限设为 16，本地只预排 1 条；全局开启 LPT，缓存亲和折抵 8 秒。文本编码器未分片且 CP≥2 时启用 <code>p2p_vit_transfer</code>。</p>
+<p>每个实例使用同一组 8 张卡，<code>expert_model_parallel_size=8</code>、<code>context_parallel_size=8</code>。开启 <code>async_prefetch</code>、<code>async_decode</code> 和 <code>parallel_vae_decode</code>，VAE 时间分块取 3。参考缓存上限设为 16，本地只预排 1 条。全局开启 LPT，缓存亲和折抵 8 秒。文本编码器未分片且 CP≥2 时启用 <code>p2p_vit_transfer</code>。</p>
 <h3>PRO 5000 单机 8 卡、长视频</h3>
-<p>保留 EP8、CP8，关闭 FP8，打开 <code>text_encoder_fsdp</code>。ViT 每块以 24,576 个 patch 为目标上限、沿整帧切；基础配置的 MoE 上限是 24,576 个 token。更紧的显存配置将 MoE 上限改成 16,384，开启编码器和 VAE offload、FP32 输出层序列分块，VAE 时间分块取 2。块稀疏注意力使用 Triton 后端；新内核只在支持的形状上启用。</p>
+<p>保留 EP8、CP8，关闭 FP8，打开 <code>text_encoder_fsdp</code>。ViT 每块以 24,576 个 patch 为目标上限、沿整帧切。基础配置的 MoE 上限是 24,576 个 token。更紧的显存配置将 MoE 上限改成 16,384，开启编码器和 VAE offload、FP32 输出层序列分块，VAE 时间分块取 2。块稀疏注意力使用 Triton 后端。新内核只在支持的形状上启用。</p>
 </details>
-<details><summary>同一台无 NVLink 的机器，为什么 DiT 和文本引擎要分开配通信？</summary>
-<p>这组 PRO 5000 上，DiT 的通信负载适合机内 GPUDirect RoCE；文本引擎在 decode 时却有大量小包。把 DiT 的禁用共享内存设置一并给 vLLM 后，128 KB 的 all-reduce 从 35.9 微秒涨至 86.9 微秒。我把两者的通信环境分开设置，跨机作业再固定匹配的网卡和地址族。这些值对应本次机器实测，换拓扑应重新测量。</p>
-<p>软件适配也按路径处理。测试镜像在非 Hopper 卡上把依赖 Hopper 的 FA3 路径回退到可运行的 FA2；另外修正了文本引擎对量化存储类型的旧校验，以及视频处理器对新版元数据的解包。这里的环境修复没有单列吞吐收益。</p>
-</details>
-<h3>精度验收分三层看</h3>
+<h3>算子误差、成片接缝与奖励分</h3>
 <ul>
-<li><strong>确认分块边界。</strong>按帧切分的 ViT 在对照单测中差值为 0；GPU 上转 <code>uint8</code> 的后处理与原实现逐像素一致。其他算子分别测量误差，FP32 输出层分块的最大绝对差为 3.1×10<sup>−5</sup>，新稀疏内核的单算子误差为 1.91×10<sup>−6</sup>。</li>
+<li><strong>确认分块边界。</strong>按帧切分的 ViT 在对照单测中差值为 0。GPU 上转 <code>uint8</code> 的后处理与原实现逐像素一致。其他算子分别测量误差，FP32 输出层分块的最大绝对差为 3.1×10<sup>−5</sup>，新稀疏内核的单算子误差为 1.91×10<sup>−6</sup>。</li>
 <li><strong>检查视频接缝和同机重跑。</strong>8 卡 VAE 的 720p 成片相对单卡参考，时间分块为 3 时 PSNR 为 66.93 dB、最大像素差为 2 个灰度级，检查中未见额外拼缝。另一个确定性测试开启 MoE token 重排融合后，同机重复生成同一段 121 帧视频，逐像素最大差为 0。</li>
-<li><strong>用奖励模型评估整条生成链路。</strong>在 16 个样本、4 个奖励维度的对照中，单机 8 卡 PRO 5000 相对原 16 卡 PRO 5000 的综合分均值差为 −0.0042（标准误 0.0180，p = 0.819）；相对 8 卡 H20 为 −0.0213（p = 0.634）。这批数据未检出显著差异。跨硬件输出仍可能不同，这组样本量也不足以证明任意输入上质量等价。</li>
+<li><strong>用奖励模型评估整条生成链路。</strong>在 16 个样本、4 个奖励维度的对照中，单机 8 卡 PRO 5000 相对原 16 卡 PRO 5000 的综合分均值差为 −0.0042（标准误 0.0180，p = 0.819），相对 8 卡 H20 为 −0.0213（p = 0.634）。这批数据未检出显著差异。跨硬件输出仍可能不同，结论限于这 16 个样本。</li>
 </ul>
-<p>回看这两轮，最有用的三个测量点分别是：哪一层第一次 OOM、哪一段还占着整组 GPU、最后一条视频什么时候交付。把它们分开，才能知道该给 MoE 切块、给 VAE 多用几张卡，还是只需把一条长视频提早发出去。</p>
 </section>
 </article><footer><a href="/kling-video-training/">相关阅读 · 变长视频在并行组里怎样等待</a><a href="/#articles">返回文章列表 ↑</a></footer>
 </main></body></html>
