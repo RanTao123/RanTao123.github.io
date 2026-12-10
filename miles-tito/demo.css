@@ -1,0 +1,98 @@
+#prefix-lab {
+  margin: 1.25rem 0;
+  padding: clamp(.9rem, 3vw, 1.45rem);
+  color: #24283e;
+  background: #faf9fd;
+  border: 1px solid #ddd9e8;
+  border-radius: 12px;
+}
+#prefix-lab .lab-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .45rem;
+  margin-bottom: 1rem;
+}
+#prefix-lab .lab-actions button {
+  min-height: 40px;
+  padding: .42rem .85rem;
+  border: 1px solid #bdb7cf;
+  border-radius: 7px;
+  background: #fff;
+  color: #39354e;
+  cursor: pointer;
+  font: inherit;
+  font-size: .91rem;
+  line-height: 1.4;
+}
+#prefix-lab .lab-actions button[aria-pressed="true"] {
+  border-color: #52427d;
+  background: #52427d;
+  color: #fff;
+}
+#prefix-lab .lab-actions button:focus-visible {
+  outline: 3px solid #146b96;
+  outline-offset: 3px;
+}
+#prefix-lab .token-row {
+  padding: .85rem 0;
+  border-top: 1px solid #e0dce8;
+}
+#prefix-lab .token-row-title {
+  display: block;
+  color: #34304b;
+  font-size: .9rem;
+}
+#prefix-lab .token-sequence {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4rem;
+  margin: .48rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+#prefix-lab .token-box {
+  display: grid;
+  gap: .12rem;
+  min-width: 3.4rem;
+  margin: 0;
+  padding: .32rem .55rem;
+  border: 1px solid #d4cfe1;
+  border-radius: 5px;
+  background: #fff;
+  line-height: 1.45;
+  text-align: center;
+}
+#prefix-lab .token-id {
+  color: #403750;
+  font: 600 .85rem/1.5 ui-monospace, "SFMono-Regular", Consolas, monospace;
+}
+#prefix-lab .token-piece {
+  color: #515264;
+  font-size: .79rem;
+}
+#prefix-lab .token-new { border-style: dashed; }
+#prefix-lab .token-mismatch {
+  border-color: #ac6539;
+  background: #fff3e7;
+}
+#prefix-lab .prefix-outcome {
+  margin-top: .2rem;
+  padding: .75rem .9rem;
+  border-left: 3px solid #716191;
+  background: #eeebf5;
+}
+#prefix-lab .prefix-changed {
+  border-color: #ac6539;
+  background: #fff3e7;
+}
+#prefix-lab .outcome-title { color: #332f43; }
+#prefix-lab .outcome-text { margin: .2rem 0 0; }
+#prefix-lab .prefix-note {
+  margin: .6rem 0 0;
+  color: #606074;
+  font-size: .83rem;
+}
+@media (max-width: 440px) {
+  #prefix-lab .token-sequence { gap: .3rem; }
+  #prefix-lab .token-box { min-width: 3rem; padding-inline: .4rem; }
+}

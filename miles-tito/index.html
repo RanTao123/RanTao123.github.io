@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Miles 的 TITO：聊天记录一样，为什么训练时的 token 却对不上？ · taoran</title>
+  <meta name="description" content="从两轮工具调用理解 Miles 的 Token-In-Token-Out。对照采样 ID、工具观测和 loss mask，看看多轮 RL 怎样保留每个动作当时的前缀。">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="demo.css">
+  <script src="demo.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#prefix">跳到正文</a>
+<header class="sitebar"><div class="wrap"><a class="brand" href="/">taoran · 技术笔记</a><a href="/#articles">← 文章列表</a></div></header>
+<main class="wrap">
+<article>
+<header class="hero">
+  <p class="category">多轮强化学习　/　Miles · Token-In-Token-Out</p>
+  <h1>聊天记录一样，为什么训练时的 token 却对不上？</h1>
+  <p class="lead">模型先给工具写了一个参数，等工具返回，再根据结果回答。训练时想知道模型有多大概率给出那个回答，就得还原它当时看到的前文。只保存聊天框里的文字，有时连模型到底采了几次样都还原不了。</p>
+  <p class="byline">taoran 整理　·　<time datetime="2026-12-10">2026.12.10</time>　·　<a href="https://www.lmsys.org/blog/2026-05-13-no-token-left-behind/">Miles 团队原文</a></p>
+</header>
+<nav class="toc" aria-label="文章目录"><a href="#prefix">两轮采样</a><a href="#training">训练样本</a><a href="#drift">前缀在哪里变了</a><a href="#implementation">Miles 的实现</a></nav>
+
+<section id="prefix">
+  <h2>第一轮的输出，怎样成为第二轮的输入？</h2>
+  <p>假设模型要查询编号为 <code>12</code> 的订单。第一轮生成工具参数时，它先选中字符「1」对应的 token，又选中「2」对应的 token。工具执行后返回「已发货」。第二轮模型要根据这条观测写答案。下例只保留参数和观测，省略角色标记；所有 ID 均为教学用的假设值。</p>
+  <h3>试一试：把同一个「12」送回模型</h3>
+  <div id="prefix-lab"><div class="lab-actions" aria-label="历史处理方式"><button type="button" data-mode="keep" aria-pressed="true">沿用采样 ID</button><button type="button" data-mode="encode" aria-pressed="false">把历史文本重新编码</button></div><div data-view aria-live="polite"></div></div>
+  <noscript><p>第一轮结束时的 ID 是 [11, 41, 42]。追加工具结果 70 得到 [11, 41, 42, 70]。如果重新编码「12」得到 83，第二轮就会看到 [11, 83, 70]。</p></noscript>
+  <p><strong>Token-In-Token-Out（TITO）要求相邻两轮在 token 层接得上。</strong>取出第一轮实际输入和实际生成的全部 ID，逐个去对第二轮输入的开头。沿用采样 ID 时，前面每个位置都相同，工具观测只占新增的位置。这就是原文所说的前缀一致。<a href="https://www.lmsys.org/blog/2026-05-13-no-token-left-behind/#definition-of-tito">原文定义</a></p>
+</section>
+
+<section id="training">
+  <h2>训练端为什么在意这两个 ID？</h2>
+  <p>模型选「2」时，条件是“问题 + 刚选的 1”。采样器在这个位置记录了「2」的 logprob，也就是当时选择它的对数概率。如果把「12」合成一个 token，这个决策位置就消失了。记录里的两次采样和训练里的一个位置无法逐个对应。</p>
+  <p>再看第二轮回答的第一个 token。采样时，模型根据 <code>[11, 41, 42, 70]</code> 来预测它；如果训练时给的是 <code>[11, 83, 70]</code>，模型就要用另一组向量去预测同一个答案。这样一来，两边算出的概率有差异，即使权重一模一样，也解释得通。<a href="https://www.lmsys.org/blog/2026-05-13-no-token-left-behind/#mathematical-correctness-maintaining-on-policyness">原文对条件概率的说明</a></p>
+  <p>前缀能对上时，一条线性轨迹可以作为一个训练样本。下面每列表示一段 token。<code>loss mask</code> 标记哪些位置由策略采样、要计算动作损失。工具返回的文字仍要送进模型，后面的回答要读它。</p>
+  <div class="table-scroll"><table><caption>同一个订单任务的训练样本</caption><thead><tr><th scope="col">轨迹片段</th><th scope="col">用户问题</th><th scope="col">模型发起查询</th><th scope="col">工具返回状态</th><th scope="col">模型回答</th></tr></thead><tbody><tr><th scope="row">loss mask</th><td>0</td><td>1</td><td>0</td><td>1</td></tr></tbody></table></div>
+  <h3>合成一个样本，省了哪些计算？</h3>
+  <p>假设一个任务有四轮，每轮恰好新增 100 个位置。若把每轮单独交给训练器，四个样本分别长 100、200、300 和 400，合计要处理 <strong>1,000 个 token 位置</strong>。把同一条轨迹合起来只需处理 <strong>400 个位置</strong>，第一轮的问题和回答就不用反复送入。这一算例统计的是输入位置；训练耗时还取决于注意力长度、组批和硬件。原文提到类似 SWE-bench 的任务常有 30–50 轮，文中未给出端到端加速实测。<a href="https://www.lmsys.org/blog/2026-05-13-no-token-left-behind/#training-efficiency-one-sample-per-task">原文的计算量讨论</a></p>
+</section>
+
+<section id="drift">
+  <h2>除了重新分词，历史还会在哪里改变？</h2>
+  <dl class="cases">
+    <dt>保存文本时，两个采样动作被合并</dt><dd>上面的「12」就是这种情况。分词器可以同时拥有「1」「2」和「12」三个词条。它重新编码字符串时会采用既定切法，模型逐步采样时却可能走另一条路径。</dd>
+    <dt>新增用户消息时，模板删掉了先前的推理</dt><dd>有些推理模型的聊天模板会清理最后一条用户消息之前的思考内容。如果运行环境把一次工具失败或重试提示也作为用户消息插进来，重新套模板时，原本出现过的一段历史就可能整段消失。</dd>
+    <dt>工具参数解析正确，重新写出来时格式变了</dt><dd>例如模型输出 <code>{"order":12}</code>，工具解析后保存为对象。下一轮模板渲染成 <code>{"order": 12}</code>。对工具来说是同一个订单，对分词器来说多了一个空格，前缀 ID 可能从这里开始不同。<a href="https://www.lmsys.org/blog/2026-05-13-no-token-left-behind/#how-tito-might-break">原文中的三种失配</a></dd>
+  </dl>
+</section>
+
+<section id="implementation">
+  <h2>Miles 怎样把实际采样的轨迹交给 trainer？</h2>
+  <ol class="pipeline">
+    <li><strong>用会话保存原始轨迹。</strong>推理服务按 session ID 记录每轮输入、生成的 token ID 和采样 logprob；启用路由回放时，还能保存对应的专家路由。工具照常接收结构化消息，训练侧则可以取回采样器留下的数据。<a href="https://github.com/radixark/miles/blob/3270915550fcd69dce788f382fa8c12548a63618/miles/rollout/session/session_server.py">会话服务实现</a></li>
+    <li><strong>把新增观测接到已有 ID 的末尾。</strong>已有消息保持原样，聊天模板也要保留历史推理。对于新增的工具或用户消息，增量 tokenizer 用一段短的模拟上下文，分别渲染加入消息前后的模板，找出新添的字节并编码。这样仍能加上角色标记和换行，历史回答则沿用原始 ID。<a href="https://github.com/radixark/miles/blob/3270915550fcd69dce788f382fa8c12548a63618/miles/utils/chat_template_utils/tito_tokenizer.py">增量 tokenizer 实现</a></li>
+    <li><strong>单独处理回合交界处的特殊 token。</strong>例如 Qwen3 可能采到结束标记就停了，而模板在标记后还有换行，拼接时需要补上。原文还列出 GLM-4.7 的一个例外：结束标记兼作下一角色的开头，若与实际到来的角色不符，会替换边界 token，并将该位置的 loss mask 置零。<a href="https://www.lmsys.org/blog/2026-05-13-no-token-left-behind/#3-a-pluggable-tito-tokenizer">模型边界处理</a></li>
+  </ol>
+  <h3>校验器为什么允许「文字相同，切词不同」？</h3>
+  <p>因为<strong>参考答案和训练输入承担不同职责</strong>。训练输入来自会话里保留的实际 ID。为检查模板是否漏掉一条消息，Miles 会另做一份全量渲染作为参照：先比对消息边界的特殊 token，再比较边界之间解码出的文字。所以教学算例里的 <code>[41, 42]</code> 和 <code>[83]</code> 可以在文本校验中相等，trainer 仍应拿到实际采样的 <code>[41, 42]</code>。模型自由生成的 assistant 文本差异会记录诊断；结构边界和非 assistant 文本的差异则需要排查。<a href="https://github.com/radixark/miles/blob/3270915550fcd69dce788f382fa8c12548a63618/miles/utils/chat_template_utils/token_seq_comparator.py">TokenSeqComparator 源码</a></p>
+  <p class="limit"><strong>一条任务什么时候需要拆开？</strong>如果子代理从同一个前缀各走一条分支，或上下文压缩用一段摘要取代了旧历史，强行拼接会让后一个动作看到它当时没有读过的内容。Miles 的 V2 会话服务记录这些分支，尽可能合并可兼容的片段，一个任务可以留下多个训练样本。TITO 解决的是 token 历史这一项差异，权重版本、采样配置和数值精度仍需分别对齐。<a href="https://miles.radixark.com/docs/user-guide/agentic-rollout">Miles 会话与样本指南</a></p>
+</section>
+</article>
+<footer><a href="/r3-partial-rollout/">延伸阅读 · 续写时的 MoE 路由回放</a><a href="/#articles">返回文章列表 ↑</a></footer>
+</main>
+</body></html>
