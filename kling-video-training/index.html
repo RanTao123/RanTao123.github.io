@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>可灵视频生成训练：同样多的 token，为什么有的卡更慢？ · taoran</title>
-  <meta name="description" content="从长短视频的 attention 算量、两张卡的同步时间线，到可灵的分组调度、通信和稀疏算子，理解一次训练到底在等谁。">
+  <title>视频生成训练：同样多的 token，为什么有的卡更慢？ · taoran</title>
+  <meta name="description" content="从长短视频的 attention 算量、两张卡的同步时间线，到分组调度、通信和稀疏算子，理解一次训练到底在等谁。">
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="lab.css">
   <script defer src="lab.js"></script>
@@ -15,9 +15,9 @@
 <main class="wrap"><article>
 <header class="hero">
   <p class="meta">工程笔记　/　视频生成训练</p>
-  <h1>可灵视频生成训练：<br>同样多的 token，为什么有的卡更慢？</h1>
-  <p class="lead">可灵团队遇到过这样一次优化：长视频所在并行组的通信量降了一半以上，整步训练的算力利用率却几乎没变。如果其他卡本来就比这组更晚到达同步点，这组越早算完，就要等得越久。要解释这次优化的结果，得先弄清楚每张卡在算什么，又要在哪里等谁。</p>
-  <p class="byline">taoran　·　<time datetime="2026-12-09">2026.12.09</time>　·　<a href="https://zhuanlan.zhihu.com/p/2111568727674185303">原文：可灵技术 KlingAI Research</a></p>
+  <h1>视频生成训练：<br>同样多的 token，为什么有的卡更慢？</h1>
+  <p class="lead">一次长视频训练实验中出现了这样的结果：长视频所在并行组的通信量降了一半以上，整步训练的算力利用率却几乎没变。如果其他卡本来就比这组更晚到达同步点，这组越早算完，就要等得越久。要解释这次优化的结果，得先弄清楚每张卡在算什么，又要在哪里等谁。</p>
+  <p class="byline">taoran　·　<time datetime="2026-12-09">2026.12.09</time>　·　<a href="https://zhuanlan.zhihu.com/p/2111568727674185303">原文 · 视频生成训练的工程实践</a></p>
 </header>
 <nav class="toc" aria-label="文章目录"><a href="#workload">长短样本的算量</a><a href="#critical-path">两张卡的时间线</a><a href="#placement">一条视频怎样分配</a><a href="#execution">通信、算子与实测</a></nav>
 
@@ -65,11 +65,11 @@
 
 <section id="placement">
   <h2>同一条长视频，在不同层可以用不同数量的卡</h2>
-  <p>设一个 batch 里只有一条特别长的视频，其余都很短。面对这个 batch，可灵的做法分成三个决定，每一个决定解决一种不同的等待。</p>
+  <p>设一个 batch 里只有一条特别长的视频，其余都很短。这个 batch 怎么分，可以从三处等待看起。</p>
   <ol class="steps">
     <li><h3>先给整条视频选组</h3><p><strong>Dynamic USP</strong> 在数据预取时，根据当前 batch 的样本长度、实测算子耗时、显存上限和机器间带宽估算排布。长视频可以进入跨机大组，机内用 Ulysses 交换注意力头，跨机用 Ring 逐段传递 K/V。往大组里再加一条短视频，计算量看起来可能更均衡，但新加的传输也许来不及被计算覆盖，整步反而更慢。</p></li>
     <li><h3>走到稀疏层，换一个更小的组</h3><p><strong>Layerwise Repacking</strong> 让长视频在全注意力层继续使用跨机大组，在稀疏层切回机内小组。稀疏层跳过了大量配对，留给通信的重叠时间更短，走机内高速互连更划算。切组所需的数据重排并入全注意力前后原有的 all-to-all，省去一次单独搬运。<a href="https://arxiv.org/abs/2610.35989">Layerwise Repacking 论文</a></p></li>
-    <li><h3>组里有卡降频，再调整谁算哪些头</h3><p>同一个 SP 组里，若一张卡持续变慢，<strong>MegaUSP</strong> 可以把长样本的一部分注意力头交给快卡，让慢卡接手较短样本的头。<strong>MegaUP</strong> 让投影算子直接按新的目的地址写结果，减少单独重排的开销。只有当省下的等待时间大于新增搬运，调换才值得。<a href="https://zhuanlan.zhihu.com/p/2111568727674185303">可灵团队的实现说明与模拟降频实验</a></p></li>
+    <li><h3>组里有卡降频，再调整谁算哪些头</h3><p>同一个 SP 组里，若一张卡持续变慢，<strong>MegaUSP</strong> 可以把长样本的一部分注意力头交给快卡，让慢卡接手较短样本的头。<strong>MegaUP</strong> 让投影算子直接按新的目的地址写结果，减少单独重排的开销。只有当省下的等待时间大于新增搬运，调换才值得。<a href="https://zhuanlan.zhihu.com/p/2111568727674185303">实现说明与模拟降频实验</a></p></li>
   </ol>
   <p class="note"><strong>一次有明确范围的实测。</strong>在全注意力与稀疏层按 1∶3 交替的模型中，论文检查了前 200 步，其中有 22 步用到跨机的 16 或 32 卡 SP 组。在这 22 步里，单独启用按层重排，相比关闭重排的基线，平均端到端步耗时下降 <strong>5.95%</strong>。这个数字的分母只包含用到跨机大组的步骤。<a href="https://arxiv.org/abs/2610.35989">实验设置与对照</a></p>
 </section>
@@ -80,7 +80,7 @@
   <dl class="methods">
     <div><dt>TIDE · 参数分片如何到位</dt><dd>FSDP2 按参数保存分片，而常规集合通信使用连续缓冲区。两种布局之间要打包、拆包，占用显存带宽；通信内核还可能与并发矩阵乘争用 GPU 计算资源。TIDE 让通信直接读写参数对应的位置。论文中，在 64 卡 Qwen3-30B-A3B 上，相对原生 FSDP2 的步耗时最多缩短 27.1%。这是特定 MoE 模型的端到端结果。<a href="https://arxiv.org/abs/2610.38228">TIDE 论文</a></dd></div>
     <div><dt>KPage · 选中的块里有多少真数据</dt><dd>把视频按时间、高度、宽度切块，边缘常常只占满半个块。GPU 仍按固定大小的 tile 执行。KPage 将同一查询块所选 K/V 中有效的行分成小页，跨块拼满 tile，保留原有注意力连接。五组代表性负载中，有效配对占物理容量的比例由 48.1% 升到 90.5%。这是 tile 利用情况，整步加速需要另测。<a href="https://arxiv.org/abs/2610.28096">KPage 论文</a></dd></div>
-    <div><dt>KlingMoE · 一个 token 要发往几张卡</dt><dd>专家并行通常把 token 发给被选专家所在的卡。当每个 token 选很多专家（大 Top-K），且这些专家覆盖了几乎所有卡，按需发送能省的字节就少了。团队在这种场景采用 AllGather：各卡可在路由结果出来前开始接收 token，再计算本地专家的贡献。专家矩阵乘使用低精度，决定 Top-K 的路由计算则保留较高精度。<a href="https://zhuanlan.zhihu.com/p/2111568727674185303">可灵团队的 KlingMoE 说明</a></dd></div>
+    <div><dt>KlingMoE · 一个 token 要发往几张卡</dt><dd>专家并行通常把 token 发给被选专家所在的卡。当每个 token 选很多专家（大 Top-K），且这些专家覆盖了几乎所有卡，按需发送能省的字节就少了。团队在这种场景采用 AllGather：各卡可在路由结果出来前开始接收 token，再计算本地专家的贡献。专家矩阵乘使用低精度，决定 Top-K 的路由计算则保留较高精度。<a href="https://zhuanlan.zhihu.com/p/2111568727674185303">KlingMoE 实现说明</a></dd></div>
     <div><dt>TapeSAC · 反向缺了哪些中间结果</dt><dd>长短样本留下的激活大小不同。TapeSAC 记录算子之间的依赖，在整步峰值显存预算内决定哪些结果保留；反向需要一个缺失的值时，只重跑产生它所必需的算子。这样，短样本那一步的空闲显存也可以用来省时间。<a href="https://arxiv.org/abs/2611.04897">TapeSAC 论文</a></dd></div>
   </dl>
   <h3>推理采样另有一个问题：哪一步可以更稀疏？</h3>
@@ -88,6 +88,6 @@
   <p>回到开头的通信优化。如果手上只有一份 trace，我会先圈出本步最后完成的那段工作，沿同步点向前找，看看其他卡在等它做计算、等数据到齐，还是等一次布局拷贝。这样才知道下一次实验应该调整样本分组、通信路径，还是某个算子。变长训练还要在长短样本的实际分布上复测，单个快步无法代表整场训练。</p>
 </section>
 </article></main>
-<footer class="wrap"><p>整理自可灵技术 KlingAI Research 于 2026 年 12 月 8 日发布的<a href="https://zhuanlan.zhihu.com/p/2111568727674185303">《LLM 和视频生成训练的本质区别是什么？来自可灵 Infra 的最佳实践》</a>。文中的配对数和双卡时间线是教学算例。</p><p><a href="/balance-batch/">相关阅读 · 训练 batch 的负载均衡</a>　·　<a href="/#articles">回到文章列表</a></p></footer>
+<footer class="wrap"><p>本文参考了 2026 年 12 月 8 日发布的<a href="https://zhuanlan.zhihu.com/p/2111568727674185303">视频生成训练实践文章</a>。文中的配对数和双卡时间线是教学算例。</p><p><a href="/balance-batch/">相关阅读 · 训练 batch 的负载均衡</a>　·　<a href="/#articles">回到文章列表</a></p></footer>
 </body>
 </html>
