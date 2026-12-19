@@ -4,7 +4,7 @@
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <title>R2VA Leo 2.0 视频推理优化：从 H20 批尾等待到 PRO 5000 单机 8 卡 · taoran</title>
   <meta name="description" content="17 项 Leo 2.0 视频推理优化的前后代码与实测结果。H20 的 28 条请求从 518.9 秒降到 419.7 秒，PRO 5000 单机 8 卡跑通 15 秒视频。">
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=neutral-1">
 </head>
 <body>
 <a class="skip" href="#pipeline">跳到正文</a>
@@ -121,7 +121,7 @@ cp_size = 8
   <tr><th scope="row">在上一步加入 LPT 与缓存亲和调度</th><td><strong>419.7 s</strong></td><td>374.0 s</td><td><strong>4.49</strong></td><td><strong>21.1 s</strong></td><td><strong>94.4%</strong></td></tr>
   </tbody></table></div><figure class="busy-figure" aria-labelledby="leo-busy-caption">
   <figcaption id="leo-busy-caption">五个 DiT 实例的平均忙时与等待差额</figcaption>
-  <p>绿色代表平均忙时，斜线代表等待差额。三行共用 475.2 秒的标尺。每行前段表示五个实例的平均忙时，后段是该批 DiT 墙钟减去平均忙时的差额。条形展示耗时构成，各实例的实际等待可能分散在执行期间。</p>
+  <p>深灰色实心条代表平均忙时，橙色斜线代表等待差额。三行共用 475.2 秒的标尺。每行前段表示五个实例的平均忙时，后段是该批 DiT 墙钟减去平均忙时的差额。条形展示耗时构成，各实例的实际等待可能分散在执行期间。</p>
   <div class="bar-row">
     <span class="bar-name">串行基线 · FIFO</span>
     <span class="bar-track" aria-hidden="true">
