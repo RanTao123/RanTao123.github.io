@@ -24,7 +24,9 @@
 .chapter .table-wrap table{min-width:0;width:100%}.chapter th,.chapter td{padding:8px 5px;font-size:12px;overflow-wrap:anywhere}
 .weight-path{padding:14px}.weight-forks{grid-template-columns:1fr;gap:8px}}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
-</style></head>
+</style>
+<link rel="stylesheet" href="../article-theme.css?v=1">
+</head>
 <body><a class="skip" href="#precision">跳到正文</a><header><div class="bar"><a class="brand" href="/"><b>t</b>返回主页</a><nav><a href="#contents">目录</a><a href="#sources">资料</a></nav></div></header>
 <main id="top"><div class="hero"><h1>端到端 4-bit 训练</h1><p class="lead">为什么把专家层前向降到 4 位，反向却要升到 8 位？沿着一个权重走过前向、反向和更新，再看同一套设计怎样加快 RL 采样。</p>
 <div class="meta"><span>taoran · 2026.11.26</span><span>Thinking Machines Lab · Inkling 2 Small</span></div></div><nav id="contents" class="toc" aria-label="本文目录"><a href="#precision"><span>01</span>4-bit 用在哪里</a><a href="#training-step"><span>02</span>跟踪一个权重的前向与反向</a><a href="#systems"><span>03</span>RL 采样与多卡通信</a><a href="#results"><span>04</span>怎样读实验结果</a></nav><section class="chapter" id="precision"><h2>4-bit 用在哪里</h2>

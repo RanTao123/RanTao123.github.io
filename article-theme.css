@@ -1,0 +1,76 @@
+/* Loaded after the individual article styles. Keep chart and control states local. */
+@media screen {
+  :root {
+    color-scheme: light;
+    --paper: #fff;
+    --bg: var(--paper);
+    --sheet: var(--paper);
+    --ink: #181818;
+    --text: #303030;
+    --body: var(--text);
+    --muted: #616161;
+    --quiet: var(--muted);
+    --line: #dedede;
+    --soft: #f5f5f5;
+    --link: #254e94;
+    --accent: var(--link);
+    --teal: var(--link);
+    --blue: var(--link);
+  }
+
+  html, body, body > header { background: var(--paper); }
+  body { color: var(--text); }
+  h1, h2, h3, h4, summary, .brand, .toolbar .brand { color: var(--ink); }
+  .brand b, .brand-mark { background: var(--ink); }
+  .hero .lead, .chapter-intro, .panel p, .walkthrough strong { color: var(--text); }
+  .hero .meta, .hero .kicker, .hero .category, .hero .eyebrow,
+  .hero-fullname, .hero-subtitle, .chapter-kicker, .secno, .home-label,
+  .toc span, .toc a span, .figure-caption, .diagram figcaption, .source,
+  .muted, .reader-file, .evidence, .method-note, .lab-caption { color: var(--muted); }
+  .hero span.kicker { background: var(--soft); border-color: var(--line); }
+  .bar nav a, .toc a, .toc-popover a, .sitebar a.back, .footer a { color: var(--link); }
+
+  /* Keep code on a light surface, including articles originally using dark pre blocks. */
+  :not(pre) > code { color: inherit; background: #f3f3f3; }
+  h1 > code, a > code { color: inherit; background: transparent; }
+  pre, .reader-code pre { background: var(--soft); color: var(--text); }
+  pre code, .reader-code pre code, .source-card pre code {
+    color: inherit;
+    background: transparent;
+  }
+  thead th, th, table.cmp th, #ar-vs-diffusion tbody th {
+    background: var(--soft);
+    color: var(--ink);
+  }
+  td:first-child { color: var(--text); }
+  table.cmp tr.hetero td { background: #fafafa; }
+  table.cmp tr.ours td { background: #f0f0f0; }
+
+  /* Notes, examples and the article-specific code walkthroughs. */
+  .note, .limit, .callout, .lead-box, blockquote, .source-card {
+    background: var(--soft);
+    border-color: var(--line);
+    border-left-color: #aaa;
+  }
+  .formula, .equation, .math-line, .common-notation, .method-example,
+  .method-flow > div, .pair > div, .pair > div:last-child, .ledger,
+  .steps > li, .stage, .flow > div, .small-box, .weight-forks > div,
+  .weight-forks > div:last-child, .calc, .fetch-fields, .walk-io div,
+  .walk-grad, .gradient-strip, .code-lane, .code-finish, .reader-tabs,
+  .reader-top, .reader-nav, .reader-mobile, .reader-code > div,
+  .walk-steps, .step-tabs, .gpu-group, .stages li::before {
+    background: var(--soft);
+    border-color: var(--line);
+  }
+  .stage strong, .code-lane h4, .route strong, .stages li::before,
+  .weight-forks h4, .roles dt, .reader-code > div { color: var(--text); }
+  .cols3 .card.good, .cols3 .card.chal, .stack-card, .code-reader,
+  .sync-lab, .eips-lab, #prefix-lab {
+    background: var(--paper);
+    border-color: var(--line);
+  }
+  .sync-lab, .eips-lab, #prefix-lab, .eips-lab .lab-assumption,
+  .eips-lab .lab-outcome, .sync-lab .sync-summary { color: var(--text); }
+  .sync-lab figcaption, .eips-lab figcaption, .rollout-timeline figcaption,
+  .weight-path figcaption { color: var(--ink); }
+}
