@@ -5,7 +5,7 @@
   --muted: #51686e;
   --accent: #176459;
   --line: #cedbd7;
-  --paper: #fafcfb;
+  --paper: #fff;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 * { box-sizing: border-box; }
